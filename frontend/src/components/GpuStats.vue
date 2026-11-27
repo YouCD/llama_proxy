@@ -27,7 +27,7 @@
         <div class="mini-stats">
           <div class="mini-stat">
             <span class="ms-icon fan">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg :ref="(el) => setFanEl(g.index, el)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M10.827 16.379a6.082 6.082 0 0 1-8.618-7.002l5.412 1.45a6.082 6.082 0 0 1 7.002-8.618l-1.45 5.412a6.082 6.082 0 0 1 8.618 7.002l-5.412-1.45a6.082 6.082 0 0 1-7.002 8.618l1.45-5.412Z" />
                 <path d="M12 12v.01" />
               </svg>
@@ -96,6 +96,38 @@ const props = defineProps({
 // 利用率档位阈值：≥ TIER_BAD 为高危（#FF0000），≥ TIER_WARN 为偏高（黄），其余正常（青）
 const TIER_WARN = 60
 const TIER_BAD = 90
+
+// ---- 风扇图标：按风扇转速百分比累积旋转角度（rAF 驱动，转速平滑渐变） ----
+// 直接用 animation-duration 映射转速会在百分比变化时角度跳变（转速每秒都在变），
+// 故改为 rAF 按当前百分比积分角度：0% 静止，100% = 360°/s（每秒一圈）。
+const fanEls = {}   // gpu index -> svg element
+const fanPct = {}   // gpu index -> 当前风扇转速 %
+const fanAngle = {} // gpu index -> 累积角度
+let fanRaf = null
+let fanLast = 0
+
+function setFanEl(index, el) {
+  if (el) {
+    fanEls[index] = el
+    if (fanAngle[index] == null) fanAngle[index] = 0
+  } else {
+    delete fanEls[index]
+  }
+}
+
+function fanLoop(ts) {
+  if (!fanLast) fanLast = ts
+  const dt = Math.min(0.1, (ts - fanLast) / 1000) // 切后台回来时不跳帧
+  fanLast = ts
+  for (const idx of Object.keys(fanEls)) {
+    const pct = fanPct[idx] || 0
+    if (pct > 0) {
+      fanAngle[idx] = (fanAngle[idx] + pct * 3.6 * dt) % 360
+      fanEls[idx].style.transform = `rotate(${fanAngle[idx]}deg)`
+    }
+  }
+  fanRaf = requestAnimationFrame(fanLoop)
+}
 function utilTier(util) {
   if (util >= TIER_BAD) return 'bad'
   if (util >= TIER_WARN) return 'warn'
@@ -301,6 +333,7 @@ watch(
     lastTime = d.time
     const m = hist.value
     for (const g of d.gpus || []) {
+      fanPct[g.index] = g.fan
       const arr = m.get(g.index) || []
       arr.push({ util: g.util, mem: g.mem_used })
       if (arr.length > 60) arr.shift()
@@ -315,10 +348,13 @@ watch(
 onMounted(() => {
   nextTick(renderCharts)
   window.addEventListener('themechange', renderCharts)
+  fanRaf = requestAnimationFrame(fanLoop)
 })
 
 onUnmounted(() => {
   window.removeEventListener('themechange', renderCharts)
+  if (fanRaf) cancelAnimationFrame(fanRaf)
+  fanRaf = null
   disposeAll()
   hist.value = new Map()
 })

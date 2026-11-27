@@ -32,7 +32,6 @@
             </div>
           </div>
           <span v-if="m.gpu" class="dev-badge">{{ m.gpu }}</span>
-          <span v-else class="dev-badge cpu">CPU</span>
           <span v-if="m.ready && m.load_ms != null" class="load-badge" :title="t('schedLoadTimeTip')">{{ fmtMs(m.load_ms) }}</span>
           <span v-if="m.active" class="routed-tag">{{ t('schedEnabled') }}</span>
           <button
