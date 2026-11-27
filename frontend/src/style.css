@@ -1059,6 +1059,33 @@ html:not(.dark) .panel {
   white-space: nowrap;
 }
 
+/* 原始 UA 直接展示：只显前几个字符，超长自动省略（hover 看完整值） */
+.req-line2 .kv-ua {
+  flex: 0 0 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 源（客户端 IP）/ 目标（后端）固定宽度，各卡片列对齐 */
+.req-line2 .kv-ip {
+  flex: 0 0 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.req-line2 .kv-backend {
+  flex: 0 0 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Token 列固定宽度，各卡片对齐 */
+.req-line2 .kv-tok {
+  flex: 0 0 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .req-line2 .kv b {
   color: var(--text);
   font-weight: 600;

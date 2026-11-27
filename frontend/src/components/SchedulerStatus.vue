@@ -69,13 +69,15 @@
               <span class="req-status" :class="'st-' + statusKey(r)">{{ statusLabel(r) }}</span>
             </div>
             <div class="req-line2">
-              <span class="kv" v-if="r.status === 'waiting'">{{ t('inflightWait') }} <b>{{ waitSec(r) }}s</b></span>
-              <span class="kv" :title="r.user_agent">{{ r.client_ip || '-' }} · {{ shortenBackendUrl(r.backend_url) || '-' }}</span>
-              <span class="kv" v-if="r.max_tokens">
-                <b>{{ fmtNum(r.completion_tokens || 0) }}</b>/{{ fmtNum(r.max_tokens) }} {{ t('provTok') }}
+              <!-- UA / 源 / 目标 三列固定宽度，超长自动省略，hover 看完整值 -->
+              <span class="kv kv-ua" :title="r.user_agent || '-'">{{ r.user_agent || '-' }}</span>
+              <span class="kv kv-ip" :title="r.client_ip || '-'">{{ r.client_ip || '-' }}</span>
+              <span class="kv kv-backend" :title="r.backend_url || '-'">{{ shortenBackendUrl(r.backend_url) || '-' }}</span>
+              <span class="kv kv-tok" v-if="r.max_tokens">
+                <b>{{ fmtNum(r.completion_tokens || 0) }}</b>/{{ fmtNum(r.max_tokens) }}
               </span>
-              <span class="kv" v-else-if="r.completion_tokens">
-                <b>{{ fmtNum(r.completion_tokens) }}</b> {{ t('provTok') }}
+              <span class="kv kv-tok" v-else-if="r.completion_tokens">
+                <b>{{ fmtNum(r.completion_tokens) }}</b>
               </span>
               <span class="kv" v-if="r.first_byte_ms">{{ t('colTtft') }} <b>{{ fmtMs(r.first_byte_ms) }}</b></span>
             </div>
@@ -178,7 +180,8 @@ function statusKey(r) {
 function statusLabel(r) {
   if (r._removed) return r._ok ? '200 ✓' : '✗'
   if (r.status === 'streaming') return t('stStreaming')
-  if (r.status === 'waiting') return t('stWaiting')
+  // 等待中：合并为一条文案，“流式 · 等待 0s”
+  if (r.status === 'waiting') return t('stStreaming') + ' · ' + t('inflightWait') + ' ' + waitSec(r) + 's'
   return t('stRunning')
 }
 
