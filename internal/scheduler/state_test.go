@@ -373,5 +373,5 @@ func TestSaveStateRoundTrip(t *testing.T) {
 }
 
 // 测试访问器：避免在测试里重复 s.mu 锁与导出。
-func (s *Scheduler) SaveStateForTest() { s.saveState() }
+func (s *Scheduler) SaveStateForTest()                 { s.saveState() }
 func (s *Scheduler) LoadStateForTest() *persistedState { return s.loadState() }

@@ -140,7 +140,8 @@ func TestKillTreeDescendants(t *testing.T) {
 // 注意：Python 3.14 的 http.server 把 -p 改为协议版本，端口是位置参数。
 func detachedCommand(port int) string {
 	return fmt.Sprintf(
-		"setsid python3 -m http.server --bind 127.0.0.1 %d </dev/null >/dev/null 2>&1 &", port)
+		"setsid python3 -m http.server --bind 127.0.0.1 %d </dev/null >/dev/null 2>&1 &", port,
+	)
 }
 
 // TestSwitchKillsDetachedServer 端到端回归：包装脚本退出后调度器仍能接管真实服务、

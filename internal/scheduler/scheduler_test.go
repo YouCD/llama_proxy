@@ -57,7 +57,7 @@ func urlAwareProbe(markers ...string) func(context.Context, string) bool {
 const sleepCommand = "sleep 3600"
 
 // newTestScheduler 构造双模型测试调度器：coding-model（coding）与 bg-model
-//（background，唯一 background 即隐式默认组）。就绪端口使用随机空闲端口：
+// （background，唯一 background 即隐式默认组）。就绪端口使用随机空闲端口：
 // 就绪标记后会按端口接管真实监听进程，固定端口可能与本机其他服务撞车。
 func newTestScheduler(t *testing.T, idle time.Duration) *Scheduler {
 	t.Helper()
@@ -96,7 +96,6 @@ func snapshotState(s *Scheduler) (string, map[string]bool) {
 	}
 	return snap.CodingModel, ready
 }
-
 
 func TestStartBackgroundThenEnsureCoding(t *testing.T) {
 	s := newTestScheduler(t, time.Hour)
@@ -243,7 +242,6 @@ func TestRestartMemberOnly(t *testing.T) {
 	// 重启的成员复用原 readyCh，探针成功后放行。
 	<-s.procs["bg-a"].readyCh
 }
-
 
 func waitSwitchInflight(t *testing.T, s *Scheduler, target string) {
 	t.Helper()

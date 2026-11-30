@@ -1,4 +1,3 @@
-
 package scheduler
 
 import (
@@ -17,6 +16,7 @@ import (
 
 	"github.com/youcd/toolkit/log"
 )
+
 // procSlot 是单个模型进程的运行时状态。readyCh 在该模型进程就绪时关闭一次。
 // cmd 是包装命令进程（/bin/sh -c 启动脚本）；serverPID 是 readiness_url 端口上
 // 实际监听服务进程的真实 PID——启动脚本可能以 setsid 派生独立会话的服务后自行
@@ -25,9 +25,9 @@ import (
 // 且本进程不是其父进程（无法 Wait/探活），以 PID 存活作为运行凭据，就绪后清除。
 type procSlot struct {
 	cmd           *exec.Cmd
-	port          int      // readiness_url 解析出的监听端口（0 表示无法解析）
-	serverPID     int      // 真实服务进程 PID（端口持有者）；0 表示未知/已退出
-	watchPID      int      // 重启接管的包装进程 PID（加载态存活凭据）；就绪后清除
+	port          int // readiness_url 解析出的监听端口（0 表示无法解析）
+	serverPID     int // 真实服务进程 PID（端口持有者）；0 表示未知/已退出
+	watchPID      int // 重启接管的包装进程 PID（加载态存活凭据）；就绪后清除
 	logFile       *os.File
 	readyOK       bool
 	readyCh       chan struct{}
@@ -98,11 +98,11 @@ type Scheduler struct {
 	// 整个初始加载（上限 startup_timeout）完成。仅 Start 写入，s.mu 保护。
 	initialLoad bool
 
-	procs       map[string]*procSlot // 已启动/在运行的模型进程槽位（按模型 ID）
-	expected    map[string]bool      // 当前状态下应运行的模型 ID 集合
-	codingModel string               // coding 态下运行的模型 ID；background 组态为空
+	procs        map[string]*procSlot // 已启动/在运行的模型进程槽位（按模型 ID）
+	expected     map[string]bool      // 当前状态下应运行的模型 ID 集合
+	codingModel  string               // coding 态下运行的模型 ID；background 组态为空
 	lastCodingAt time.Time
-	started       bool
+	started      bool
 
 	// failCount/nextRestartAt 跟踪"启动失败退避"：模型进程在未就绪前退出
 	//（启动失败/崩溃）时累加计数，退避窗口内不重复拉起同一模型，防止必然失败
@@ -344,7 +344,7 @@ func (s *Scheduler) ensureCoding(ctx context.Context, modelID string) (chan stru
 }
 
 // ensureBackground 确保 background 模型进程已就绪：default 组成员走常驻路径
-//（background 组态下成员缺失触发整组切换、成员已退出立即重启该成员（只重启该
+// （background 组态下成员缺失触发整组切换、成员已退出立即重启该成员（只重启该
 // 成员）；coding 态下租约活跃时跳过切换，防御性保留：代理层已对此场景返回 503）；
 // default 组之外的成员走按需路径：不随启动加载，收到请求才单独拉起，与其余运行中
 // 成员并行，不做整组切换。
@@ -606,7 +606,7 @@ func (s *Scheduler) idleForSleep(id string, timeout time.Duration) bool {
 }
 
 // IsCodingActive 报告当前是否处于开发状态：coding 模式模型进程正在运行
-//（服务中或加载中）。进程已退出时返回 false——死亡的 coding 进程不占用
+// （服务中或加载中）。进程已退出时返回 false——死亡的 coding 进程不占用
 // background 模型，也不应让 background 请求在租约窗口内持续被 503 拒绝；
 // 租约到期后的自动切回由 Loop 的租约分支负责。
 func (s *Scheduler) IsCodingActive() bool {
@@ -769,4 +769,3 @@ func apiBaseFromReadiness(readinessURL string) string {
 	}
 	return u.Scheme + "://" + u.Host + "/v1"
 }
-

@@ -1,12 +1,12 @@
 // snapshot.go 监控面板只读快照：ModelStatus/Snapshot 描述每个模型的运行状态
-//（running/ready/pid）、常驻组归属与 coding 态标记。
+// （running/ready/pid）、常驻组归属与 coding 态标记。
 package scheduler
 
 import (
 	"sort"
 	"time"
-
 )
+
 // ModelStatus 是单个模型的运行时状态（监控面板展示用）。
 type ModelStatus struct {
 	ID        string
@@ -14,12 +14,12 @@ type ModelStatus struct {
 	Running   bool // 进程在运行
 	Ready     bool
 	PID       int
-	InGroup   bool // 是否属于默认 background 组（启动集）；false 的 background 为按需加载
-	Resident  bool // 常驻模型：coding 态切换时不停止，与 coding 模型并行运行
-	GPU       string // 声明占用的 GPU（如 "CUDA1"）；同卡非 resident 模型互斥换入
-	NoPool    bool // 不入代理池（仅按模型 ID 直连）；不参与整体 background 就绪判定
-	Sleeping  bool // 计划内休眠（闲置超时后主动停进程），属健康状态而非故障
-	FailCount int  // 连续启动失败（未就绪即退出/崩溃）次数，就绪后清零
+	InGroup   bool       // 是否属于默认 background 组（启动集）；false 的 background 为按需加载
+	Resident  bool       // 常驻模型：coding 态切换时不停止，与 coding 模型并行运行
+	GPU       string     // 声明占用的 GPU（如 "CUDA1"）；同卡非 resident 模型互斥换入
+	NoPool    bool       // 不入代理池（仅按模型 ID 直连）；不参与整体 background 就绪判定
+	Sleeping  bool       // 计划内休眠（闲置超时后主动停进程），属健康状态而非故障
+	FailCount int        // 连续启动失败（未就绪即退出/崩溃）次数，就绪后清零
 	NextRetry *time.Time // 启动失败退避：该时刻前不重复拉起；nil 表示无退避
 	// LoadStartedAt 进行中的加载开始时刻（进程已启动、尚未就绪）；nil 表示无在途加载。
 	LoadStartedAt *time.Time

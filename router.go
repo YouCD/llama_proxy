@@ -10,9 +10,6 @@ import (
 	"llama_proxy/internal/httpx"
 )
 
-
-
-//
 //	/_proxy + 固定端点	→ 监控 JSON API / SSE / 调度状态
 //	/_proxy/ui、/ui/*、/assets/* → 前端静态资源（handleUI）
 //	/_proxy 下未命中	→ 404 {"error":"unknown monitor endpoint"}（经 NoRoute 前缀分派）
@@ -116,4 +113,3 @@ func (s *Server) apiHealth(c *gin.Context) {
 func (s *Server) apiLive(c *gin.Context) {
 	httpx.WriteJSON(c.Writer, http.StatusOK, map[string]any{"active_connections": s.active.Load(), "time": time.Now().UTC()})
 }
-

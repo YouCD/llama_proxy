@@ -30,21 +30,21 @@ type GPU struct {
 
 // Snapshot 是一次完整的全部 GPU 数据。Available=false 表示无 GPU / nvidia-smi 不可用。
 type Snapshot struct {
-	Available bool    `json:"available"`
-	Time      string  `json:"time"`
-	Gpus      []GPU   `json:"gpus"`
-	Error     string  `json:"error,omitempty"`
+	Available bool   `json:"available"`
+	Time      string `json:"time"`
+	Gpus      []GPU  `json:"gpus"`
+	Error     string `json:"error,omitempty"`
 	// SampleIntervalSec 当前采样间隔（秒），供面板标题展示；0 表示未知。
 	SampleIntervalSec int `json:"sample_interval_sec,omitempty"`
 }
 
 // Poller 周期轮询 nvidia-smi 并缓存最新快照。
 type Poller struct {
-	interval atomic.Int64 // 纳秒，支持热更新
-	latest   atomic.Pointer[Snapshot]
-	onTick   func(*Snapshot)
-	execFn   func() ([]byte, error) // 抽成变量便于测试替换
-	lastSig  string
+	interval  atomic.Int64 // 纳秒，支持热更新
+	latest    atomic.Pointer[Snapshot]
+	onTick    func(*Snapshot)
+	execFn    func() ([]byte, error) // 抽成变量便于测试替换
+	lastSig   string
 	errLogged bool
 }
 

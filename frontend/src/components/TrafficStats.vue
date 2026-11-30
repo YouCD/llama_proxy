@@ -42,6 +42,9 @@
           <span class="tb-hit mono" :title="t('tokenHitRateTip', { pct: fmtPctNum(tbTotal.hit) })">
             {{ t('tokenHitRate') }} <strong :class="hitTone(tbTotal.hit)">{{ fmtPctNum(tbTotal.hit) }}</strong>
           </span>
+          <button v-if="hiddenModels.length" class="tb-hidden-chip" :title="t('tbRestoreAll')" @click="clearHidden">
+            {{ t('tbHiddenCount', { n: hiddenModels.length }) }} ✕
+          </button>
         </div>
       </div>
 
@@ -50,7 +53,8 @@
           class="tb-model-row"
           v-for="m in tbModels"
           :key="m.model"
-          :title="t('clickToFilter')"
+          :class="{ hidden: hiddenSet.has(m.model) }"
+          :title="hiddenSet.has(m.model) ? t('tbHiddenTip') : t('clickToFilter')"
           @click="emit('select-model', m.model)"
         >
           <span class="tb-model-name" :title="m.model">{{ m.model }}</span>
@@ -61,6 +65,15 @@
           </div>
           <span class="tb-model-total mono" :title="fmtNum(m.total)">{{ fmtCompact(m.total) }}</span>
           <span class="tb-model-hit mono" :class="hitTone(m.hit)">{{ fmtPctNum(m.hit) }}</span>
+          <button
+            class="tb-eye"
+            :class="{ on: hiddenSet.has(m.model) }"
+            :title="hiddenSet.has(m.model) ? t('tbUnhideTip') : t('tbHideTip')"
+            @click.stop="toggleHidden(m.model)"
+          >
+            <svg v-if="!hiddenSet.has(m.model)" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            <svg v-else viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+          </button>
         </div>
       </div>
     </div>
@@ -171,8 +184,33 @@ function setView(v) {
   localStorage.setItem(VIEW_KEY, v)
 }
 
+// 模型屏蔽：被屏蔽的模型不计入 Token 构成合计，持久化
+const HIDDEN_KEY = 'llama-proxy.hiddenModels'
+const _savedHidden = (() => {
+  try {
+    const list = JSON.parse(localStorage.getItem(HIDDEN_KEY) || '[]')
+    return Array.isArray(list) ? list.filter((x) => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+})()
+const hiddenModels = ref(_savedHidden)
+const hiddenSet = computed(() => new Set(hiddenModels.value))
+function toggleHidden(model) {
+  const set = new Set(hiddenModels.value)
+  if (set.has(model)) set.delete(model)
+  else set.add(model)
+  hiddenModels.value = [...set]
+  localStorage.setItem(HIDDEN_KEY, JSON.stringify(hiddenModels.value))
+}
+function clearHidden() {
+  hiddenModels.value = []
+  localStorage.setItem(HIDDEN_KEY, '[]')
+}
+
 // ---- Token 构成 ----
 // 固定全部请求（全生命周期）口径：总量用 lifetime_*，token_by_model 后端即全量
+// 屏蔽模型后，合计从 lifetime 中扣除被屏蔽模型的 token
 const tbTotal = computed(() => {
   const s = props.stats || {}
   const input = s.lifetime_input_tokens ?? 0
@@ -180,7 +218,22 @@ const tbTotal = computed(() => {
   const output = s.lifetime_completion_tokens ?? 0
   const total = s.lifetime_total_tokens || (input + cached + output)
   const hit = s.lifetime_cache_hit_pct ?? (cached + input > 0 ? (cached / (cached + input)) * 100 : 0)
-  return { input, cached, output, total, hit }
+  if (!hiddenSet.value.size) return { input, cached, output, total, hit }
+  let hi = input, hc = cached, ho = output, ht = total
+  for (const m of s.token_by_model || []) {
+    if (!hiddenSet.value.has(m.model)) continue
+    hi -= m.input_tokens || 0
+    hc -= m.cached_tokens || 0
+    ho -= m.completion_tokens || 0
+    ht -= m.total_tokens || 0
+  }
+  return {
+    input: Math.max(0, hi),
+    cached: Math.max(0, hc),
+    output: Math.max(0, ho),
+    total: Math.max(0, ht),
+    hit: hc + hi > 0 ? (hc / (hc + hi)) * 100 : 0,
+  }
 })
 
 const tbModels = computed(() => {

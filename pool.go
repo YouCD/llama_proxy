@@ -52,7 +52,7 @@ func (s *Server) schedulerForwardBCFor(modelID string) *config.BackendConfig {
 }
 
 // localNodeNamePrefix 是本地 background 组成员进程在代理池中的节点名前缀
-//（完整节点名为 local-<模型 ID>，与 backends.list 静态节点名区分）。
+// （完整节点名为 local-<模型 ID>，与 backends.list 静态节点名区分）。
 const localNodeNamePrefix = "local-"
 
 // syncLocalBackendNodes 将本地 background 组成员的就绪状态同步到代理池：

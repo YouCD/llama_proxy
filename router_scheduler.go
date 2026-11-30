@@ -13,8 +13,6 @@ import (
 	"llama_proxy/internal/httpx"
 )
 
-
-
 func (s *Server) apiScheduler(c *gin.Context) {
 	if s.scheduler == nil {
 		httpx.WriteJSON(c.Writer, http.StatusNotFound, map[string]any{"error": "scheduler disabled"})

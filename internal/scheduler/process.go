@@ -1,5 +1,5 @@
 // process.go 进程生命周期：进程启动日志（openProcessLog）、切换前的优雅排空
-//（drain）、整组停止（stopAll）、僵尸进程回收（reap）、就绪等待（waitReady）
+// （drain）、整组停止（stopAll）、僵尸进程回收（reap）、就绪等待（waitReady）
 // 与就绪探测（probeReady）。
 package scheduler
 
@@ -17,6 +17,7 @@ import (
 
 	"github.com/youcd/toolkit/log"
 )
+
 // openProcessLog 以追加模式打开进程日志文件；logFile 为空时返回 (nil, nil)。
 func openProcessLog(logFile string) (*os.File, error) {
 	if logFile == "" {
@@ -53,6 +54,7 @@ func (s *Scheduler) drain() {
 //   - resident background 成员：与 coding 模型并行运行（显存共存），卡被它钉死；
 //   - 未声明 gpu 的 background 成员（纯 CPU）：不占显存，coding 无需为其让位，
 //     天然幸存——“coding 切换只停占卡的模型”。
+//
 // switchTo 对幸存的在运行成员复用原槽位，不重启。
 func (s *Scheduler) stopAll(ctx context.Context) {
 	s.mu.Lock()
@@ -285,4 +287,3 @@ func (s *Scheduler) probeReady(ctx context.Context, url, apiKey string) bool {
 	defer resp.Body.Close()
 	return resp.StatusCode >= 200 && resp.StatusCode < 500
 }
-

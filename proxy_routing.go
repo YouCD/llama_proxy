@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"net/textproto"
 	"strings"
-
-
 )
 
 func (s *Server) effectiveRoutingRules() []routeRule {

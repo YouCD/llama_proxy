@@ -12,8 +12,6 @@ import (
 	"llama_proxy/internal/model"
 )
 
-
-
 func (s *Server) apiStats(c *gin.Context) {
 	hours := httpx.QueryInt(c.Request, "hours", 24)
 	f := parseRequestFilter(c.Request)
@@ -198,4 +196,3 @@ func (s *Server) apiBackendMetrics(c *gin.Context) {
 	}
 	httpx.WriteJSON(c.Writer, http.StatusOK, map[string]any{"items": items, "limit": limit})
 }
-

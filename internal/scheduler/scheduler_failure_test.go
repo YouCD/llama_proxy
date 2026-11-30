@@ -200,7 +200,7 @@ func TestDeadNeverReadyCodingSwitchesBack(t *testing.T) {
 }
 
 // TestLeaseExpiredWithDeadCodingProcess 回归：租约到期时 coding 进程已退出
-//（就绪后崩溃），同样切回 background 组（旧逻辑要求进程在运行，死亡后永卡）。
+// （就绪后崩溃），同样切回 background 组（旧逻辑要求进程在运行，死亡后永卡）。
 func TestLeaseExpiredWithDeadCodingProcess(t *testing.T) {
 	s := newTestScheduler(t, 300*time.Millisecond) // 租约 300ms > 探活 50ms
 	s.probeInterval = 50 * time.Millisecond

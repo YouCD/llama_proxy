@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"llama_proxy/internal/db"
-
 )
 
 func (st *Store) GetBackendMetrics(limit int) ([]map[string]any, error) {
@@ -37,6 +36,7 @@ func (st *Store) GetBackendMetrics(limit int) ([]map[string]any, error) {
 	}
 	return out, rows.Err()
 }
+
 func (st *Store) RecordBackendMetrics(baseURL string, metrics map[string]float64) error {
 	if len(metrics) == 0 {
 		return nil

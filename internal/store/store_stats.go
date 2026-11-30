@@ -18,7 +18,7 @@ func (st *Store) GetStats(f model.RequestFilter) (map[string]any, error) {
 		secs = 1
 	}
 
-	var streamSumSQL = `COALESCE(SUM(is_streaming),0)`
+	streamSumSQL := `COALESCE(SUM(is_streaming),0)`
 	if st.isPostgres {
 		streamSumSQL = `COALESCE(SUM(CASE WHEN is_streaming THEN 1 ELSE 0 END),0)`
 	}
@@ -177,7 +177,7 @@ func (st *Store) GetStatsByBackend(f model.RequestFilter) ([]map[string]any, err
 	from := f.TimeFrom.UTC()
 	to := f.TimeTo.UTC()
 
-	var streamSumSQL = `COALESCE(SUM(is_streaming),0)`
+	streamSumSQL := `COALESCE(SUM(is_streaming),0)`
 	if st.isPostgres {
 		streamSumSQL = `COALESCE(SUM(CASE WHEN is_streaming THEN 1 ELSE 0 END),0)`
 	}
@@ -225,17 +225,17 @@ func (st *Store) GetStatsByBackend(f model.RequestFilter) ([]map[string]any, err
 			errorRate = float64(errorsCount) / float64(count)
 		}
 		out = append(out, map[string]any{
-			"backend_url":        backend,
-			"requests":           count,
-			"prompt_tokens":      promptTokens,
+			"backend_url":          backend,
+			"requests":             count,
+			"prompt_tokens":        promptTokens,
 			"cached_prompt_tokens": cachedTokens,
-			"completion_tokens":  completionTokens,
-			"total_tokens":       totalTokens,
-			"avg_total_ms":       avgTotalMs,
-			"avg_first_byte_ms":  avgFirstByteMs,
-			"errors_count":       errorsCount,
-			"error_rate":         errorRate,
-			"streaming_requests": streamCount,
+			"completion_tokens":    completionTokens,
+			"total_tokens":         totalTokens,
+			"avg_total_ms":         avgTotalMs,
+			"avg_first_byte_ms":    avgFirstByteMs,
+			"errors_count":         errorsCount,
+			"error_rate":           errorRate,
+			"streaming_requests":   streamCount,
 		})
 	}
 	return out, rows.Err()

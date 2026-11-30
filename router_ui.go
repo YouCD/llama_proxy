@@ -11,8 +11,6 @@ import (
 	"llama_proxy/internal/httpx"
 )
 
-
-
 func (s *Server) apiEvents(c *gin.Context) {
 	s.handleEvents(c.Writer, c.Request)
 }

@@ -204,7 +204,7 @@ func TestAPIBaseFromReadiness(t *testing.T) {
 }
 
 // TestMarkSlotReadyConcurrent 验证并发对同一槽位调用 markSlotReady 不应 panic
-//（double-close 防护）。
+// （double-close 防护）。
 func TestMarkSlotReadyConcurrent(t *testing.T) {
 	cfg := &config.SchedulingConfig{
 		Models: map[string]config.ProcessConfig{

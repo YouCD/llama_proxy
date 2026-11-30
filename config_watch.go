@@ -95,7 +95,7 @@ func (s *Server) reloadConfigFrom(ctx context.Context, path string) {
 // 模型条目（ID/mode/command/readiness_url）与 default 组任何变化都需重启；
 // lease/switch 时序可热更新（SetTimings）。
 type schedulingLaunch struct {
-	Default string // default 组成员按字典序逗号连接
+	Default string   // default 组成员按字典序逗号连接
 	Entries []string // 排序后的 "modelID|mode|command|readiness_url"
 }
 

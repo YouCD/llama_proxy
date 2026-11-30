@@ -42,7 +42,7 @@ type Server struct {
 	hub        *events.EventHub
 	active     atomic.Int64
 	// startedAt 进程启动时间，供面板页脚展示运行时长（stats 响应附带 uptime_seconds）。
-	startedAt  time.Time
+	startedAt time.Time
 	// requestTimeout 代理请求整体超时（纳秒，atomic 支持配置热更新）：在
 	// handleProxy 中包装请求 ctx 生效。不直接改共享 http.Client.Timeout——
 	// 与在途 client.Do 的并发读写是 data race。
@@ -51,14 +51,14 @@ type Server struct {
 	// available=false。
 	gpu *gpustats.Poller
 
-	sseMu       sync.Mutex
-	sseCancels  map[context.Context]context.CancelFunc
+	sseMu      sync.Mutex
+	sseCancels map[context.Context]context.CancelFunc
 	// proxyMu/proxyCancels 跟踪在途代理请求的可取消上下文，
 	// 优雅起停时 cancelAllProxy 立即打断 LLM 长流，避免 Shutdown 傻等请求完成。
 	proxyMu      sync.Mutex
 	proxyCancels map[context.Context]context.CancelFunc
-	schedMu     sync.RWMutex
-	schedEvents []map[string]any
+	schedMu      sync.RWMutex
+	schedEvents  []map[string]any
 
 	// routerOnce/router 惰性构建并缓存 gin 路由引擎（见 router.go）。
 	routerOnce sync.Once

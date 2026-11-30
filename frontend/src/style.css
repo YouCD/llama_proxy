@@ -1709,6 +1709,23 @@ html:not(.dark) .panel {
 .tb-hit strong.hit-warn { color: var(--warn); }
 .tb-hit strong.hit-low { color: var(--faint); }
 
+/* 已屏蔽模型提示芯片（位于图例行尾部） */
+.tb-hidden-chip {
+  margin-left: 4px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.tb-hidden-chip:hover {
+  background: color-mix(in srgb, var(--warn) 26%, transparent);
+}
+
 .tb-models {
   flex: 1;
   margin-top: 12px;
@@ -1725,6 +1742,50 @@ html:not(.dark) .panel {
   align-items: center;
   gap: 12px;
   cursor: pointer;
+}
+
+/* 已屏蔽的模型行：置灰 + 删除线，合计中剔除 */
+.tb-model-row.hidden {
+  opacity: 0.45;
+}
+
+.tb-model-row.hidden .tb-model-name {
+  text-decoration: line-through;
+}
+
+.tb-model-row.hidden .tb-bar {
+  filter: grayscale(0.8);
+}
+
+/* 行尾屏蔽开关（眼睛图标） */
+.tb-eye {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border: none;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.55;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.tb-model-row:hover .tb-eye,
+.tb-eye.on {
+  opacity: 1;
+}
+
+.tb-eye:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.tb-eye.on {
+  color: var(--warn);
 }
 
 .tb-model-name {

@@ -11,7 +11,7 @@ import (
 )
 
 // noGPUProbe 把显存查询替换为"无 GPU 环境"，使 waitForGPURelease 立即放行
-//（测试进程不占真实显存，避免每次换卡空等 ~1.5s）。测试结束恢复。
+// （测试进程不占真实显存，避免每次换卡空等 ~1.5s）。测试结束恢复。
 func noGPUProbe(t *testing.T) {
 	t.Helper()
 	orig := smiMemUsedFn
@@ -137,8 +137,8 @@ func TestGPUResidentPinRefusesSwap(t *testing.T) {
 	gpu := "CUDA0"
 	cfg := &config.SchedulingConfig{
 		Models: map[string]config.ProcessConfig{
-			"pin-model":   {Mode: config.ModeBackground, Command: sleepCommand, ReadinessURL: readinessURLFor(freePort(t)), GPU: gpu, Resident: true, Autostart: true},
-			"invader":     {Mode: config.ModeBackground, Command: sleepCommand, ReadinessURL: readinessURLFor(freePort(t)), GPU: gpu},
+			"pin-model": {Mode: config.ModeBackground, Command: sleepCommand, ReadinessURL: readinessURLFor(freePort(t)), GPU: gpu, Resident: true, Autostart: true},
+			"invader":   {Mode: config.ModeBackground, Command: sleepCommand, ReadinessURL: readinessURLFor(freePort(t)), GPU: gpu},
 		},
 	}
 	sw := config.SwitchConfig{DrainTimeout: time.Millisecond, KillTimeout: 500 * time.Millisecond, StartupTimeout: 500 * time.Millisecond}

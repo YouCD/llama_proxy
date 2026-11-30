@@ -522,15 +522,21 @@ func TestGetStatsByBackend(t *testing.T) {
 
 	now := time.Now().UTC()
 	for _, rec := range []model.RequestRecord{
-		{ID: "s1", CreatedAt: now, Method: http.MethodPost, Path: "/v1/chat/completions",
+		{
+			ID: "s1", CreatedAt: now, Method: http.MethodPost, Path: "/v1/chat/completions",
 			BackendURL: "http://gpu-1:8080", StatusCode: http.StatusOK,
-			PromptTokens: 100, CompletionTokens: 50, TotalTokens: 150, FirstByteMs: 10, TotalMs: 100, IsStreaming: true},
-		{ID: "s2", CreatedAt: now, Method: http.MethodPost, Path: "/v1/chat/completions",
+			PromptTokens: 100, CompletionTokens: 50, TotalTokens: 150, FirstByteMs: 10, TotalMs: 100, IsStreaming: true,
+		},
+		{
+			ID: "s2", CreatedAt: now, Method: http.MethodPost, Path: "/v1/chat/completions",
 			BackendURL: "http://gpu-1:8080", StatusCode: http.StatusBadGateway,
-			ErrorText: "boom", PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15, FirstByteMs: 20, TotalMs: 200, IsStreaming: false},
-		{ID: "s3", CreatedAt: now, Method: http.MethodPost, Path: "/v1/chat/completions",
+			ErrorText: "boom", PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15, FirstByteMs: 20, TotalMs: 200, IsStreaming: false,
+		},
+		{
+			ID: "s3", CreatedAt: now, Method: http.MethodPost, Path: "/v1/chat/completions",
 			BackendURL: "http://gpu-2:8080", StatusCode: http.StatusOK,
-			PromptTokens: 7, CompletionTokens: 3, TotalTokens: 10, FirstByteMs: 30, TotalMs: 300, IsStreaming: true},
+			PromptTokens: 7, CompletionTokens: 3, TotalTokens: 10, FirstByteMs: 30, TotalMs: 300, IsStreaming: true,
+		},
 	} {
 		if err := seedRequest(t, svc, rec); err != nil {
 			t.Fatalf("seed: %v", err)

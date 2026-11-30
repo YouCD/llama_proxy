@@ -31,6 +31,7 @@ const (
 //     background 不在启动时加载，收到其模型 ID 请求时单独拉起（按需，并行运行）；
 //   - coding 态：仅运行被请求的 coding 模型进程（可双卡张量并行），background 组
 //     被停止释放显存；空闲租约到期后自动切回 background 组态。
+//
 // coding 条目可多个（按需切换）；background 条目可多个，autostart: true 的成员
 // 构成启动集（可为 background 的真子集，其余按需）。
 // lease/switch 为保留子 key，不得用作模型 ID。
@@ -320,4 +321,3 @@ func validateScheduling(sc *SchedulingConfig) error {
 	// resident 模型间由调度器运行时互斥换入（acquireGPU）。
 	return nil
 }
-

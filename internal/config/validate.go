@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-
 )
 
 // ValidateModelIDs 校验所有已配置的模型 ID（backends.list 的 model 与 scheduling 的
@@ -116,4 +115,3 @@ func (c *YAMLConfig) ValidatePortCollisions() error {
 	}
 	return nil
 }
-

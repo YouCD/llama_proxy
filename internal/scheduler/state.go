@@ -125,7 +125,7 @@ func stateModeName(codingModel string) string {
 }
 
 // loadState 读取上次退出持久化的状态。文件不存在、损坏或版本不兼容时返回 nil
-//（按全新启动处理）；文件保留在磁盘上，由调用方决定何时消费（clearStateFile）。
+// （按全新启动处理）；文件保留在磁盘上，由调用方决定何时消费（clearStateFile）。
 func (s *Scheduler) loadState() *persistedState {
 	s.mu.Lock()
 	path := s.stateFile
@@ -166,7 +166,7 @@ func (s *Scheduler) clearStateFile() {
 // restoreState 按持久化状态恢复调度器，返回 true 表示 coding 态接管成功、
 // 调用方应跳过初始 background 组加载（重启前处于 coding 态，background 组
 // 本就不该运行）。background 态返回 false，由调用方照常执行初始组加载
-//（严格清单已就绪，tryAdopt 按 PID 接管保留进程）。
+// （严格清单已就绪，tryAdopt 按 PID 接管保留进程）。
 func (s *Scheduler) restoreState(ctx context.Context, st *persistedState) bool {
 	// 重建休眠成员槽位（无进程；组切换不打扰休眠，直接请求才唤醒）。
 	for id, rec := range st.Slots {

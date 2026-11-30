@@ -62,7 +62,8 @@ func (st *Store) RepairStuckRequests() error {
 		}
 		rec.ResponseRawPath = respRel
 		if err := db.RetryWrite(func() error {
-			return st.db.Exec(`UPDATE requests SET
+			return st.db.Exec(
+				`UPDATE requests SET
 				model = ?,
 				status_code = ?,
 				error_text = ?,
@@ -90,9 +91,11 @@ func (st *Store) RepairStuckRequests() error {
 	}
 	return nil
 }
+
 func (st *Store) InsertRequest(rec model.RequestRecord) error {
 	return db.RetryWrite(func() error {
-		return st.db.Exec(`INSERT INTO requests (
+		return st.db.Exec(
+			`INSERT INTO requests (
 			id, created_at, method, path, query, client_ip, backend_url, model,
 			is_streaming, request_bytes, request_raw_path, user_agent
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -105,7 +108,8 @@ func (st *Store) InsertRequest(rec model.RequestRecord) error {
 
 func (st *Store) FinishRequest(id string, rec model.RequestRecord) error {
 	return db.RetryWrite(func() error {
-		return st.db.Exec(`UPDATE requests SET
+		return st.db.Exec(
+			`UPDATE requests SET
 			model = ?,
 			status_code = ?,
 			error_text = ?,

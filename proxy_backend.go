@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"llama_proxy/internal/config"
-
 )
 
 func (s *Server) selectBackend(w http.ResponseWriter, r *http.Request, ctx context.Context, reqModel string) (*backendCandidate, string, func(map[string]bool) *backendCandidate, error) {

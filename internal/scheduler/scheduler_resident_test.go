@@ -16,9 +16,9 @@ func newResidentTestScheduler(t *testing.T, idle time.Duration) *Scheduler {
 	t.Helper()
 	cfg := &config.SchedulingConfig{
 		Models: map[string]config.ProcessConfig{
-			"coding-model":    {Mode: config.ModeCoding, Command: sleepCommand, ReadinessURL: readinessURLFor(freePort(t)), APIKey: "coding-key"},
-			"resident-model":  {Mode: config.ModeBackground, Command: sleepCommand, ReadinessURL: readinessURLFor(freePort(t)), APIKey: "resident-key", Resident: true, Autostart: true},
-			"bg-model":        {Mode: config.ModeBackground, Command: sleepCommand, ReadinessURL: readinessURLFor(freePort(t)), APIKey: "bg-key", GPU: "CUDA0", Autostart: true},
+			"coding-model":   {Mode: config.ModeCoding, Command: sleepCommand, ReadinessURL: readinessURLFor(freePort(t)), APIKey: "coding-key"},
+			"resident-model": {Mode: config.ModeBackground, Command: sleepCommand, ReadinessURL: readinessURLFor(freePort(t)), APIKey: "resident-key", Resident: true, Autostart: true},
+			"bg-model":       {Mode: config.ModeBackground, Command: sleepCommand, ReadinessURL: readinessURLFor(freePort(t)), APIKey: "bg-key", GPU: "CUDA0", Autostart: true},
 		},
 	}
 	sw := config.SwitchConfig{DrainTimeout: time.Millisecond, KillTimeout: time.Millisecond, StartupTimeout: 500 * time.Millisecond}

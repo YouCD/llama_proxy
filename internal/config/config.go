@@ -15,7 +15,6 @@ import (
 	"github.com/spf13/viper"
 )
 
-
 type Config struct {
 	ListenAddr         string
 	DataDir            string
@@ -103,16 +102,16 @@ type ProxyConfig struct {
 	RetentionDays *int `mapstructure:"retention_days" validate:"omitempty,gte=0"`
 	// CleanupDBRecords 定时清理时是否删除数据库历史记录（requests/backend_metrics 表）；
 	// 默认 false（不删库，只清 raw/ 报文目录）。打开后按 retention_days 清理表记录。
-	CleanupDBRecords *bool `mapstructure:"cleanup_db_records"`
-	MaxRequestBytes  int   `mapstructure:"max_request_bytes" validate:"gt=0"`
-	MaxCaptureBytes  int   `mapstructure:"max_capture_bytes" validate:"gt=0"`
-	RequestTimeout   int   `mapstructure:"request_timeout_seconds" validate:"gt=0"`
-	PollBackendMetrics *bool    `mapstructure:"poll_backend_metrics"`
-	PollInterval       int      `mapstructure:"poll_interval_seconds" validate:"gt=0"`
+	CleanupDBRecords   *bool `mapstructure:"cleanup_db_records"`
+	MaxRequestBytes    int   `mapstructure:"max_request_bytes" validate:"gt=0"`
+	MaxCaptureBytes    int   `mapstructure:"max_capture_bytes" validate:"gt=0"`
+	RequestTimeout     int   `mapstructure:"request_timeout_seconds" validate:"gt=0"`
+	PollBackendMetrics *bool `mapstructure:"poll_backend_metrics"`
+	PollInterval       int   `mapstructure:"poll_interval_seconds" validate:"gt=0"`
 	// GPUSampleInterval GPU 状态采样间隔（秒）；默认 1。
-	GPUSampleInterval  int      `mapstructure:"gpu_sample_interval_seconds" validate:"gt=0"`
-	RecordPaths        []string `mapstructure:"record_paths"`
-	APIKey             string   `mapstructure:"api_key"` // 客户端访问 proxy 的 API Key，与后端 api_key 隔离
+	GPUSampleInterval int      `mapstructure:"gpu_sample_interval_seconds" validate:"gt=0"`
+	RecordPaths       []string `mapstructure:"record_paths"`
+	APIKey            string   `mapstructure:"api_key"` // 客户端访问 proxy 的 API Key，与后端 api_key 隔离
 }
 
 // v 是进程内共享的 validator 实例，Load 每次解码后对其执行 Struct 校验。

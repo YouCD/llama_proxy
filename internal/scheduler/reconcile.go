@@ -12,6 +12,7 @@ import (
 
 	"github.com/youcd/toolkit/log"
 )
+
 // Loop 运行就绪探活与成员级崩溃恢复：每 probeInterval 检查全部在运行进程——
 // background 组成员进程意外退出时只重启该成员（其余成员继续服务）；未就绪进程
 // 探测成功即标记就绪。coding 进程退出不自动重启（下次 coding 请求重新加载）。
@@ -286,4 +287,3 @@ func (s *Scheduler) restartMember(ctx context.Context, id string) {
 	// 就绪后由 markSlotReady 关闭（休眠时换的）新 readyCh。不在此处另起 waitReady
 	// goroutine，避免在测试里对永不就绪的 sleep 进程空转到 startup_timeout 而泄漏。
 }
-

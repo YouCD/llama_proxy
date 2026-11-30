@@ -107,8 +107,8 @@ func main() {
 		// 不设 client.Timeout：代理请求超时经 Server.requestTimeout 包装请求 ctx（可热更新）；
 		// 后端 /metrics 抓取自带短超时（pollBackendMetricsURL）。改共享 client 字段与在途
 		// client.Do 并发竞争，不可热改。
-		client: &http.Client{Transport: transport},
-		hub:    events.New(),
+		client:    &http.Client{Transport: transport},
+		hub:       events.New(),
 		startedAt: time.Now(),
 	}
 	s.requestTimeout.Store(int64(cfg.RequestTimeout))

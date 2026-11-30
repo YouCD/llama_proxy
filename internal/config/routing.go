@@ -70,4 +70,3 @@ func validateRouting(rc *RoutingConfig) error {
 	}
 	return nil
 }
-

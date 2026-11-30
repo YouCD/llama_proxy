@@ -84,6 +84,11 @@ const messages = {
     tokenLegendInput: '非缓存输入 {n}',
     tokenLegendCached: '缓存命中 {n}',
     tokenLegendOutput: '输出 {n}',
+    tbHideTip: '屏蔽：不计入合计',
+    tbUnhideTip: '恢复：重新计入合计',
+    tbHiddenTip: '已屏蔽，不计入合计',
+    tbHiddenCount: '已屏蔽 {n}',
+    tbRestoreAll: '点击恢复全部屏蔽',
     // 筛选
 
     filterPath: '路径',
@@ -372,6 +377,11 @@ const messages = {
     tokenLegendInput: '{n} non-cached input tokens',
     tokenLegendCached: '{n} cached tokens',
     tokenLegendOutput: '{n} output tokens',
+    tbHideTip: 'Hide: exclude from totals',
+    tbUnhideTip: 'Show: include in totals again',
+    tbHiddenTip: 'Hidden — excluded from totals',
+    tbHiddenCount: 'Hidden {n}',
+    tbRestoreAll: 'Click to restore all hidden models',
 
     filterPath: 'Path',
     filterClient: 'Client IP',

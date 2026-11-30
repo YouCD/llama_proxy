@@ -189,6 +189,7 @@ func parseSSEResponseMeta(body []byte, meta *model.ResponseMeta) {
 		meta.TotalTokens = meta.PromptTokens + meta.CompletionTok
 	}
 }
+
 func DetectRequestMeta(body []byte) (isStreaming bool, model string) {
 	var m map[string]any
 	if err := json.Unmarshal(body, &m); err != nil {

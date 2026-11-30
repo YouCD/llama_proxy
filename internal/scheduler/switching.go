@@ -19,6 +19,7 @@ import (
 
 	"github.com/youcd/toolkit/log"
 )
+
 // switchTo 把调度器切换到目标状态：停止当前全部进程，并行启动 ids 中的全部模型
 // 进程，并等待各自就绪（共享一个可被抢占取消的 switchCtx）。
 // 通过 switchMu 串行化整个切换过程（含 drain/停止旧进程/等待就绪），
@@ -441,4 +442,3 @@ func (s *Scheduler) markSlotReady(id string) {
 		close(sl.readyCh)
 	}
 }
-
