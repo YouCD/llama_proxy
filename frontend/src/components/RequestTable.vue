@@ -10,12 +10,12 @@
       :row-class-name="rowClassName"
       @row-click="onRowClick"
     >
-      <el-table-column :label="t('colTime')" width="92">
+      <el-table-column :label="t('colTime')" width="78">
         <template #default="{ row }">
           <span class="lg-time" :title="fmtDateTime(row.created_at)">{{ row._time }}</span>
         </template>
       </el-table-column>
-      <el-table-column :label="t('colRequest')" min-width="150">
+      <el-table-column :label="t('colRequest')" min-width="120">
         <template #default="{ row }">
           <span class="lg-path" :title="row.path + (row.query ? '?' + row.query : '') + ' · ' + t('clickToFilter')" @click.stop="onPathClick(row)">
             {{ row.path || '-' }}
@@ -30,6 +30,13 @@
           </span>
         </template>
       </el-table-column>
+      <el-table-column :label="t('colClient')" width="120" align="center" class-name="lg-hide-narrow">
+        <template #default="{ row }">
+          <span class="lg-ip" :title="(row.client_ip || '-') + ' · ' + t('clickToFilter')" @click.stop="onClientIPClick(row)">
+            {{ row.client_ip || '-' }}
+          </span>
+        </template>
+      </el-table-column>
       <el-table-column :label="t('colBackend')" min-width="150" class-name="lg-hide-narrow">
         <template #default="{ row }">
           <span class="lg-backend" :title="(row.backend_url || '-') + ' · ' + t('clickToFilter')" @click.stop="onBackendClick(row)">
@@ -37,19 +44,19 @@
           </span>
         </template>
       </el-table-column>
-      <el-table-column :label="t('colClient')" width="130" class-name="lg-hide-narrow">
+      <el-table-column :label="t('colUserAgent')" width="110" align="center" class-name="lg-hide-narrow">
         <template #default="{ row }">
-          <span class="lg-ip" :title="(row.client_ip || '-') + ' · ' + t('clickToFilter')" @click.stop="onClientIPClick(row)">
-            {{ row.client_ip || '-' }}
+          <span class="lg-ua" :title="(row.user_agent || '-') + ' · ' + t('clickToFilter')" @click.stop="onUserAgentClick(row)">
+            <span class="lg-ua-txt">{{ row.user_agent || '-' }}</span>
           </span>
         </template>
       </el-table-column>
-      <el-table-column :label="t('colTtft')" width="84" align="center">
+      <el-table-column :label="t('colTtft')" width="70" align="center">
         <template #default="{ row }">
           <span :class="latencyTone(row.first_byte_ms)">{{ fmtDuration(row.first_byte_ms) }}</span>
         </template>
       </el-table-column>
-      <el-table-column :label="t('colStatus')" width="84" align="center">
+      <el-table-column :label="t('colStatus')" width="70" align="center">
         <template #default="{ row }">
           <span v-if="isCompleted(row)" class="st-pill" :class="statusPill(row.status_code)">{{ row.status_code }}</span>
           <span v-else class="stream-dot"><i></i>{{ t('live') }}</span>
@@ -60,7 +67,7 @@
           <span :title="t('colTokens')">{{ fmtNum(row.prompt_tokens || 0) }}/{{ fmtNum(row.completion_tokens || 0) }}</span>
         </template>
       </el-table-column>
-      <el-table-column :label="t('colCache')" width="70" align="right" class-name="lg-hide-narrow">
+      <el-table-column :label="t('colCache')" width="52" align="right" class-name="lg-hide-narrow">
         <template #default="{ row }">
           <span :title="row.cached_prompt_tokens > 0 ? t('cached', { n: fmtNum(row.cached_prompt_tokens) }) : t('noCache')">
             {{ row.cache_hit_pct ? Math.round(row.cache_hit_pct) + '%' : '·' }}
@@ -173,6 +180,9 @@ function onModelClick(row) {
 }
 function onClientIPClick(row) {
   if (row.client_ip) emit('select-client-ip', row.client_ip)
+}
+function onUserAgentClick(row) {
+  if (row.user_agent) emit('select-user-agent', row.user_agent)
 }
 
 // ---- 操作列：复制 curl / 查看详情 ----

@@ -20,11 +20,14 @@ import (
 // procSlot 是单个模型进程的运行时状态。readyCh 在该模型进程就绪时关闭一次。
 // cmd 是包装命令进程（/bin/sh -c 启动脚本）；serverPID 是 readiness_url 端口上
 // 实际监听服务进程的真实 PID——启动脚本可能以 setsid 派生独立会话的服务后自行
-// 退出（如 vLLM launcher），此时 cmd 退出而 serverPID 仍存活，槽位继续视为运行中。
+// 退出（如 vLLM launcher），此时 cmd 退出而 serverPID 仍存活，槽位继续视为运行中；
+// watchPID 是重启接管时登记的包装进程 PID：接管时端口尚未监听（模型仍在加载）
+// 且本进程不是其父进程（无法 Wait/探活），以 PID 存活作为运行凭据，就绪后清除。
 type procSlot struct {
 	cmd           *exec.Cmd
 	port          int      // readiness_url 解析出的监听端口（0 表示无法解析）
 	serverPID     int      // 真实服务进程 PID（端口持有者）；0 表示未知/已退出
+	watchPID      int      // 重启接管的包装进程 PID（加载态存活凭据）；就绪后清除
 	logFile       *os.File
 	readyOK       bool
 	readyCh       chan struct{}
@@ -40,9 +43,16 @@ type procSlot struct {
 	lastLoadDuration time.Duration
 }
 
-// running 报告槽位是否仍有进程在运行：包装命令存活，或已接管到仍存活的真实服务。
+// running 报告槽位是否仍有进程在运行：包装命令存活，或已接管到仍存活的真实服务，
+// 或重启接管的包装进程（watchPID，加载态）仍存活。
 func (sl *procSlot) running() bool {
-	return sl.cmd != nil || (sl.serverPID != 0 && pidAlive(sl.serverPID))
+	if sl.cmd != nil {
+		return true
+	}
+	if sl.serverPID != 0 && pidAlive(sl.serverPID) {
+		return true
+	}
+	return sl.watchPID != 0 && pidAlive(sl.watchPID)
 }
 
 // Scheduler 负责按请求的模型 ID 管理本地模型进程组：
@@ -61,6 +71,12 @@ type Scheduler struct {
 	probe         func(ctx context.Context, url string) bool
 	// keepOnShutdown 退出时保留全部模型进程（不杀），下次启动经 tryAdopt 接管。
 	keepOnShutdown bool
+	// stateFile 是重启状态文件路径（saveState/loadState，见 state.go）；空串禁用。
+	stateFile string
+	// adoption 是重启严格接管清单（上次退出时登记的保留进程快照）：仅初始加载
+	// 期间由 tryAdopt/adoptKeptProcess 读取，按 PID 精确接管保留进程；初始加载
+	// 结束（Start 返回）即清空，后续切换恢复按模型身份接管的旧行为。s.mu 保护。
+	adoption map[string]persistedSlot
 
 	mu sync.Mutex
 	// switchMu 串行化整个状态切换过程（switchTo），防止并发切换互相覆盖进程槽位。
@@ -134,7 +150,10 @@ func (s *Scheduler) SetProbe(f func(ctx context.Context, url string) bool) *Sche
 
 // SetKeepOnShutdown 设置退出时是否保留全部模型进程（不随代理退出而杀，
 // coding 与 background 一视同仁）；保留的进程在下次启动时由 launchSlot 的
-// 接管逻辑（tryAdopt）检测并复用，不重新加载模型。
+// 接管逻辑（tryAdopt）检测并复用，不重新加载模型。与 SetStateFile 搭配时，
+// 退出状态（模式 + 进程 PID）持久化到状态文件，下次启动按状态恢复：
+// 重启前是 coding 态则恢复 coding 态（接管存活的 coding 进程，不拉 background 组），
+// 重启前是 background 态则按 PID 接管保留的 background 成员。
 func (s *Scheduler) SetKeepOnShutdown(v bool) *Scheduler {
 	s.keepOnShutdown = v
 	return s
@@ -164,6 +183,23 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	}
 	s.started = true
 	s.mu.Unlock()
+	// 严格接管清单仅在初始加载期间有效：无论本方法从哪条路径返回（成功/抢占
+	// 豁免/错误），加载完成后都清空，后续切换恢复按模型身份接管的常规行为。
+	defer func() {
+		s.mu.Lock()
+		s.adoption = nil
+		s.mu.Unlock()
+	}()
+	// 重启状态恢复（keepOnShutdown + 状态文件）：重启前是什么样，重启后还是
+	// 什么样。coding 态退出且 coding 进程存活：接管后直接回到 coding 态，跳过
+	// 初始 background 组加载；background 态退出：保留成员由初始组加载按 PID 接管。
+	// 状态文件在初始加载成功后才消费；加载失败退出时保留文件，下次启动仍可恢复。
+	if st := s.loadState(); st != nil {
+		if s.restoreState(ctx, st) {
+			s.clearStateFile()
+			return nil
+		}
+	}
 	group := s.cfg.DefaultBackgroundGroup()
 	if len(group) == 0 {
 		log.WithCtx(ctx).Infof("[scheduler] no default background model; local processes stay idle until first model request")
@@ -201,6 +237,8 @@ func (s *Scheduler) Start(ctx context.Context) error {
 		}
 		return fmt.Errorf("initial background start: %w", err)
 	}
+	// 初始加载成功：消费状态文件（保留进程已全部接管/清理，陈旧快照不再需要）。
+	s.clearStateFile()
 	return nil
 }
 
@@ -228,8 +266,20 @@ func (s *Scheduler) Shutdown() {
 			_ = sl.logFile.Close()
 		}
 	}
-	if s.keepOnShutdown && len(s.procs) > 0 {
-		log.WithCtx(context.Background()).Infof("[scheduler] %d model process(es) kept running (will be adopted on next startup)", len(s.procs))
+	if s.keepOnShutdown {
+		// 持久化当前状态（模式 + 租约锚点 + 各槽位进程 PID）：下次启动按状态恢复——
+		// coding 态退出恢复 coding 态（接管存活的 coding 进程，不拉 background 组），
+		// background 态退出按 PID 接管保留的成员。写入失败不阻塞退出。
+		s.saveState()
+		s.mu.Lock()
+		n := len(s.procs)
+		s.mu.Unlock()
+		if n > 0 {
+			log.WithCtx(context.Background()).Infof("[scheduler] %d model process(es) kept running (state persisted, will be restored on next startup)", n)
+		}
+	} else {
+		// 全部进程被杀：没有可接管的保留进程，删除陈旧状态文件。
+		s.clearStateFile()
 	}
 }
 

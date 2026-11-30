@@ -113,6 +113,9 @@ func (s *Scheduler) stopSlotProcess(sl *procSlot, deadline time.Time) {
 			targets = append(targets, pid)
 		}
 	}
+	if sl.watchPID != 0 && pidAlive(sl.watchPID) && sl.watchPID != self && !pidIn(targets, sl.watchPID) {
+		targets = append(targets, sl.watchPID)
+	}
 	s.mu.Unlock()
 	if len(targets) == 0 {
 		return

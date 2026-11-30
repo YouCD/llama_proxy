@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -120,6 +121,13 @@ func main() {
 		scheduler.SetActiveCount(func() int64 { return s.active.Load() })
 		// 模型进程不随代理退出而杀：重启后 tryAdopt 检测并接管，不重新加载。
 		scheduler.SetKeepOnShutdown(true)
+		// 重启状态文件：退出时持久化当前模式与进程 PID，下次启动按状态恢复
+		//（重启前是什么样，重启后还是什么样）。
+		stateFile := yamlCfg.Scheduling.StateFile
+		if stateFile == "" {
+			stateFile = filepath.Join(filepath.Dir(configPath), "scheduler.state.json")
+		}
+		scheduler.SetStateFile(stateFile)
 		s.scheduler = scheduler
 	}
 

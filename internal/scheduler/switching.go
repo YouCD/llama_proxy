@@ -257,9 +257,31 @@ func (s *Scheduler) launchSlot(ctx context.Context, id string) *procSlot {
 // tryAdopt 检测配置模型是否已在 readiness_url 上服务（如上一次代理进程退出时
 // 保留的 background 服务）：是则把槽位置为就绪并接管端口持有进程，返回 true；
 // 否则返回 false，由调用方正常启动进程。
+//
+// 两种接管策略：
+//   - 严格接管清单（s.adoption 非空，仅重启后初始加载期间）：只接管上次退出时
+//     登记的保留进程本身（PID 校验，见 adoptKeptProcess）；保留进程仍在加载时
+//     按加载态接管（探活循环完成就绪）；端口上的其他服务（coding 实例、手动
+//     拉起的同名服务等）一律视为残留，放弃接管，由 freeOccupiedPort 清理后重新加载。
+//     这杜绝了 coding 态退出时把存活的 coding 实例误当 background 副本接管的
+//     事故（同端口同模型 ID，仅凭身份无法区分，必须按 PID 区分）。
+//   - 常规接管（无状态文件的全新启动）：按服务模型 ID 校验身份后接管。
 func (s *Scheduler) tryAdopt(ctx context.Context, id string, e *config.ProcessConfig) bool {
 	if e.ReadinessURL == "" {
 		return false
+	}
+	s.mu.Lock()
+	adoption := s.adoption
+	s.mu.Unlock()
+	if adoption != nil {
+		rec, ok := adoption[id]
+		if !ok {
+			// 该成员上次退出时未运行：端口上若有服务必是外来者，不接管，
+			// 交由 freeOccupiedPort 清理后正常拉起。
+			log.WithCtx(ctx).Infof("[scheduler] %s: not running at last shutdown, service on its port is a stranger, not adopting", id)
+			return false
+		}
+		return s.adoptKeptProcess(ctx, id, rec)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -270,23 +292,11 @@ func (s *Scheduler) tryAdopt(ctx context.Context, id string, e *config.ProcessCo
 	// 按该进程对外实际服务的模型 ID 校验身份（配置 model 字段，缺省回退条目 key）：
 	// 多副本等场景 alias 与调度 key 不同，直接比对 key 会误判为“其他模型”而放弃接管，
 	// 导致模型每次重启都被杀后重载。
-	want := e.Model
-	if want == "" {
-		want = id
-	}
-	// 响应是 OpenAI models 列表时校验模型身份，避免误接管恰好占用端口的其他模型。
-	if ids, parsed := modelIDsFromJSON(body); parsed {
-		found := false
-		for _, m := range ids {
-			if m == want {
-				found = true
-				break
-			}
-		}
-		if !found {
-			log.WithCtx(ctx).Infof("[scheduler] %s: %s serves other models (%s), not adopting (want %s)", id, e.ReadinessURL, strings.Join(ids, ","), want)
-			return false
-		}
+	want := wantModel(e, id)
+	if !servedModelMatches(body, want) {
+		ids, _ := modelIDsFromJSON(body)
+		log.WithCtx(ctx).Infof("[scheduler] %s: %s serves other models (%s), not adopting (want %s)", id, e.ReadinessURL, strings.Join(ids, ","), want)
+		return false
 	}
 	s.markSlotReady(id)
 	log.WithCtx(ctx).Infof("[scheduler] %s already running at %s, adopted (no restart)", id, e.ReadinessURL)
@@ -422,6 +432,8 @@ func (s *Scheduler) markSlotReady(id string) {
 	if sl.port > 0 {
 		if pid, err := resolveServerPID(sl.port); err == nil {
 			sl.serverPID = pid
+			// 就绪后端口持有者是唯一存活凭据，接管时登记的包装进程 PID 不再需要。
+			sl.watchPID = 0
 		}
 	}
 	if !sl.readyChClosed {

@@ -94,6 +94,7 @@
           @select="openDetails"
           @select-backend="onBackendSelect"
           @select-client-ip="onClientIPSelect"
+          @select-user-agent="onUserAgentSelect"
           @select-path="onPathSelect"
           @select-model="onModelSelect"
           @toast="(x) => toast(x.msg, x.icon, x.tc)"
@@ -460,6 +461,13 @@ function onPathSelect(path) {
 function onClientIPSelect(ip) {
   if (filterPanel.value) filterPanel.value.setClientIP(ip)
   filters.client_ip = ip
+  page.value = 1
+  refreshAll().catch(() => {})
+}
+
+function onUserAgentSelect(ua) {
+  if (filterPanel.value) filterPanel.value.setUserAgent(ua)
+  filters.user_agent = ua
   page.value = 1
   refreshAll().catch(() => {})
 }

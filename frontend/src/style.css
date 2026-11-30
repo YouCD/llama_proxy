@@ -2012,11 +2012,11 @@ html:not(.dark) .panel {
   border-top: 1px solid var(--line);
 }
 
-.lg-cell {
-  min-width: 0;
-  white-space: nowrap;
+/* 日志表格所有列：内容过长自动隐藏（单行 + 省略号），鼠标悬停 title 看全文 */
+.log-panel .el-table .cell {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lg-time {
@@ -2026,6 +2026,12 @@ html:not(.dark) .panel {
 }
 
 .lg-path {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--text);
@@ -2073,6 +2079,24 @@ html:not(.dark) .panel {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--muted);
+}
+
+.lg-ua {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.lg-ua-txt {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 操作列 */

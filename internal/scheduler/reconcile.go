@@ -184,15 +184,21 @@ func (s *Scheduler) reconcile(ctx context.Context) {
 			}
 			if !adopted {
 				s.mu.Lock()
-				if sl := s.procs[it.id]; sl != nil && sl.cmd == nil {
+				sl := s.procs[it.id]
+				// 重启接管后仍在加载的进程（包装进程 PID 已登记、端口尚未起）：
+				// 仍存活，不重启，落到下方照常就绪探测。
+				stillRunning := sl != nil && sl.running()
+				if !stillRunning && sl != nil {
 					sl.serverPID = 0
 				}
 				s.mu.Unlock()
-				if it.mode == config.ModeBackground {
-					log.WithCtx(ctx).Warnf("[scheduler] background member %s process exited, restarting member only", it.id)
-					s.restartMember(ctx, it.id)
+				if !stillRunning {
+					if it.mode == config.ModeBackground {
+						log.WithCtx(ctx).Warnf("[scheduler] background member %s process exited, restarting member only", it.id)
+						s.restartMember(ctx, it.id)
+					}
+					continue
 				}
-				continue
 			}
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)

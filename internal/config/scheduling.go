@@ -45,6 +45,12 @@ type SchedulingConfig struct {
 	Models map[string]ProcessConfig `mapstructure:"models" validate:"dive"`
 	Lease  LeaseConfig              `mapstructure:"lease"`
 	Switch SwitchConfig             `mapstructure:"switch"`
+	// StateFile 是重启状态文件路径：保留进程退出（keepOnShutdown）时调度器把
+	// 当前模式（coding/background）、租约锚点与各槽位进程 PID 持久化到这里，
+	// 下次启动按状态恢复——重启前是 coding 态则恢复 coding 态（接管存活的
+	// coding 进程，不拉 background 组），background 态则按 PID 接管保留成员。
+	// 留空时由 main 取配置文件同目录下的 scheduler.state.json。
+	StateFile string `mapstructure:"state_file"`
 }
 
 // ProcessConfig 描述一个本地模型进程的启动配置。

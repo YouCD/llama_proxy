@@ -72,6 +72,7 @@ English UI：
 - **`sleep_timeout`（background 可选，需配合 `no_pool`）**：该成员**无在途请求**、且距最近一次请求（或首次就绪）超过该时长后，调度器**主动停其进程释放显存**（休眠）；下次请求该模型 ID 时按需重新加载唤醒。`0`（缺省）禁用休眠，成员就绪后永久常驻。**必须同时设 `no_pool`**：休眠判定依赖"全部流量都是按模型 ID 的直连请求"（可被代理层完整观测）；池内成员还会被 `llm_prox` 轮询命中（不经过休眠观测点），闲置判定会失真，故禁止对池内成员配置休眠。休眠成员不出现在代理池、不占显存，组切换也不打扰它；只有直接请求该模型 ID 才会唤醒。
 - **切换**：停旧进程前按 `switch.drain_timeout` 优雅排空在途请求，`kill_timeout` 内未退出则强杀；新进程按 `startup_timeout` 等待就绪。
 - **优先级抢占**：coding > background。background 加载（或空闲切回）期间收到 coding 模型流量时，coding 切换直接抢占在途的 background 切换（取消其就绪等待）并立即开始加载 coding，而不是排队等 background 加载完成；启动时首次 background 加载被抢占不视为致命错误。反之，coding 租约仍活跃时，声明了 `gpu` 的非常驻 background 模型请求被拒（503），不会杀掉正在使用的 coding 进程（纯 CPU background 不受影响，照常服务）。
+- **重启保状态（状态文件）**：代理退出时（systemd `KillMode=process` 等只杀代理本体的场景）保留全部模型进程，并把当前模式、租约锚点与各槽位进程 PID 持久化到配置文件同目录的 `scheduler.state.json`（可用 `scheduling.state_file` 改路径）。下次启动按状态恢复——**重启前是什么样，重启后还是什么样**：重启前是 coding 态且 coding 进程存活，则接管该进程直接回到 coding 态（含租约时钟），不拉 background 组；重启前是 background 组态，则按 PID 精确接管保留的成员（仍加载中的按加载态接管，由探活循环完成就绪）。严格接管只认状态文件登记的 PID：端口上的陌生服务（coding 实例与 background 副本同端口同模型 ID、手动拉起的同名服务等）一律按残留清理后重新加载，杜绝误接管。coding 进程在代理停止期间已死则回退默认 background 组。首次启用前的启动无状态文件，按旧行为（按模型 ID 校验接管）。
 
 ### 路由规则（routing）
 
