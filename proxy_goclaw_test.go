@@ -22,7 +22,7 @@ func doGoClawProxy(t *testing.T, proxyURL, ua string) int {
 	if err != nil {
 		t.Fatalf("proxy do: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	return resp.StatusCode
 }
 
@@ -101,7 +101,7 @@ func TestGoClawNoToolCallBackend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("proxy do: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status=%d, want 400", resp.StatusCode)
 	}
@@ -141,7 +141,7 @@ func TestGoClawFailoverStaysInToolCallPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("proxy do: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d, want 200 after failover within tool_call pool", resp.StatusCode)
 	}

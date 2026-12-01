@@ -268,7 +268,7 @@ func (s *Scheduler) adoptKeptProcess(ctx context.Context, id string, rec persist
 	// 退出时有端口持有者：接管要求它仍是同一进程（PID 复用/异常换人时拒绝）。
 	// 端口暂空但保留进程仍存活 = 仍在加载（端口未起），同样接管。
 	if rec.ServerPID > 0 {
-		if holder != rec.ServerPID && !(holder == 0 && pidAlive(rec.ServerPID)) {
+		if holder != rec.ServerPID && (holder != 0 || !pidAlive(rec.ServerPID)) {
 			log.WithCtx(ctx).Infof("[scheduler] %s: kept server pid %d no longer holds port %d (holder %d), not adopting", id, rec.ServerPID, port, holder)
 			return false
 		}

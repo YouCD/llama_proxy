@@ -59,7 +59,7 @@ func main() {
 	if err != nil {
 		log.WithCtx(ctx).Fatalf("open db: %v", err)
 	}
-	defer db.CloseDatabase(database)
+	defer func() { _ = db.CloseDatabase(database) }()
 
 	dbType := yamlCfg.Database.Type
 	if err := db.InitDB(database, dbType); err != nil {

@@ -235,7 +235,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 
 	s.recordRequest(ctx, requestID, started, r, clientIP, trimmedQuery, isStreaming, cand, reqModel, body)
 
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	for k, vals := range resp.Header {
 		if httpx.IsHopByHopHeader(k) {

@@ -129,11 +129,12 @@ func (s *Server) handleRaw(w http.ResponseWriter, p string) {
 	}
 
 	var rel string
-	if kind == "request" {
+	switch kind {
+	case "request":
 		rel = rec.RequestRawPath
-	} else if kind == "response" {
+	case "response":
 		rel = rec.ResponseRawPath
-	} else {
+	default:
 		httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": "part must be request or response"})
 		return
 	}

@@ -32,7 +32,7 @@ func watchConfig(ctx context.Context, s *Server, path string) {
 	if err != nil {
 		log.WithCtx(ctx).Fatalf("watch config: %v", err)
 	}
-	defer fsw.Close()
+	defer func() { _ = fsw.Close() }()
 	if err := fsw.Add(path); err != nil {
 		log.WithCtx(ctx).Fatalf("watch config %s: %v", path, err)
 	}

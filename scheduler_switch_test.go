@@ -43,7 +43,7 @@ func doSwitch(t *testing.T, proxyURL, body string) (int, map[string]any) {
 	if err != nil {
 		t.Fatalf("switch request: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out map[string]any
 	dec := json.NewDecoder(resp.Body)
 	if err := dec.Decode(&out); err != nil {
@@ -86,7 +86,7 @@ func TestSchedulerSwitchStatusList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get scheduler: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var status map[string]any
 	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
 		t.Fatalf("decode scheduler: %v", err)

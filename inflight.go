@@ -72,7 +72,25 @@ func (s *Server) inflightList() []inflightInfo {
 	s.inflightMu.RLock()
 	out := make([]inflightInfo, 0, len(s.inflight))
 	for _, info := range s.inflight {
-		out = append(out, *info)
+		// 不能直接 *info：inflightInfo 含 sync.Mutex，拷贝会触发 copylocks。
+		// 进度字段在 mu 保护下逐项快照，保证快照内部一致。
+		info.mu.Lock()
+		out = append(out, inflightInfo{
+			ID:               info.ID,
+			ClientIP:         info.ClientIP,
+			UserAgent:        info.UserAgent,
+			Method:           info.Method,
+			Path:             info.Path,
+			Model:            info.Model,
+			BackendURL:       info.BackendURL,
+			Streaming:        info.Streaming,
+			StartedAt:        info.StartedAt,
+			FirstByteMs:      info.FirstByteMs,
+			CompletionTokens: info.CompletionTokens,
+			MaxTokens:        info.MaxTokens,
+			Status:           info.Status,
+		})
+		info.mu.Unlock()
 	}
 	s.inflightMu.RUnlock()
 	sort.Slice(out, func(i, j int) bool {

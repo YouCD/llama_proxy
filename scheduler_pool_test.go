@@ -62,7 +62,7 @@ func newPoolTestServer(t *testing.T, cfg *config.SchedulingConfig, staticBackend
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { db.CloseDatabase(database) })
+	t.Cleanup(func() { _ = db.CloseDatabase(database) })
 	if err := db.InitDB(database, "sqlite"); err != nil {
 		t.Fatalf("init db: %v", err)
 	}
@@ -105,7 +105,7 @@ func (s *Server) testDo(t *testing.T, proxyURL string, model string) int {
 	if err != nil {
 		t.Fatalf("proxy do: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	return resp.StatusCode
 }
 
@@ -255,7 +255,7 @@ func TestHandleProxySchedulerKeyIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.CloseDatabase(database)
+	defer func() { _ = db.CloseDatabase(database) }()
 	if err := db.InitDB(database, "sqlite"); err != nil {
 		t.Fatalf("init db: %v", err)
 	}
@@ -297,7 +297,7 @@ func TestHandleProxySchedulerKeyIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("proxy do: %v", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		return resp.StatusCode
 	}
 
@@ -357,7 +357,7 @@ func TestHandleProxySchedulerGoClawBackground(t *testing.T) {
 		if err != nil {
 			t.Fatalf("proxy do: %v", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		return resp.StatusCode
 	}
 

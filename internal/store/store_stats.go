@@ -202,7 +202,7 @@ func (st *Store) GetStatsByBackend(f model.RequestFilter) ([]map[string]any, err
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]map[string]any, 0, 16)
 	for rows.Next() {
@@ -258,7 +258,7 @@ func (st *Store) GetBackendTopModels(f model.RequestFilter, maxPerBackend int) (
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type entry struct {
 		model string
@@ -346,7 +346,7 @@ func (st *Store) GetDailyStats(days int, f model.RequestFilter) ([]map[string]an
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]map[string]any, 0, days)
 	for rows.Next() {
@@ -424,7 +424,7 @@ func (st *Store) GetMinuteStats(minutes int, f model.RequestFilter) ([]map[strin
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	buckets := make(map[string][]any, minutes)
 	for rows.Next() {
@@ -492,7 +492,7 @@ func (st *Store) tokenBreakdownByModel(f model.RequestFilter) []map[string]any {
 	if err != nil {
 		return []map[string]any{}
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]map[string]any, 0, 8)
 	for rows.Next() {

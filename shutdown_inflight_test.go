@@ -23,7 +23,7 @@ func TestShutdownCancelsInflightStream(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
 		for i := 0; i < 20; i++ {
-			fmt.Fprintf(w, "data: chunk %d\n\n", i)
+			_, _ = fmt.Fprintf(w, "data: chunk %d\n\n", i)
 			if flusher != nil {
 				flusher.Flush()
 			}
@@ -55,7 +55,7 @@ func TestShutdownCancelsInflightStream(t *testing.T) {
 			done <- err
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		// 读到第一块即开始计时取消；继续消费剩余流直到 handler 结束。
 		sc := bufio.NewScanner(resp.Body)
 		if !sc.Scan() {

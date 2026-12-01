@@ -41,7 +41,7 @@ func TestHandleProxyNonStreamingLlamaCppJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("proxy post: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d", resp.StatusCode)
 	}
@@ -57,7 +57,7 @@ func TestHandleProxyNonStreamingLlamaCppJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get requests: %v", err)
 	}
-	defer listResp.Body.Close()
+	defer func() { _ = listResp.Body.Close() }()
 	var payload struct {
 		Items []model.RequestRecord `json:"items"`
 	}
@@ -116,7 +116,7 @@ func TestHandleProxyStreamingLifecycle(t *testing.T) {
 			reqDone <- err
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		_, err = io.ReadAll(resp.Body)
 		reqDone <- err
 	}()
@@ -138,10 +138,10 @@ func TestHandleProxyStreamingLifecycle(t *testing.T) {
 			Items []model.RequestRecord `json:"items"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			t.Fatalf("decode requests: %v", err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		for _, item := range payload.Items {
 			if item.Path == "/v1/chat/completions" {
 				if item.StatusCode != 0 {
@@ -178,7 +178,7 @@ func TestHandleProxyStreamingLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load final request: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var rec model.RequestRecord
 	if err := json.NewDecoder(resp.Body).Decode(&rec); err != nil {
 		t.Fatalf("decode final request: %v", err)
@@ -222,7 +222,7 @@ func TestProxyRecordPaths(t *testing.T) {
 	}
 
 	resp := postJSON("/v1/embeddings")
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("embeddings status=%d want 404 (not in whitelist)", resp.StatusCode)
 	}
@@ -236,7 +236,7 @@ func TestProxyRecordPaths(t *testing.T) {
 	}
 
 	resp2 := postJSON("/v1/chat/completions")
-	resp2.Body.Close()
+	_ = resp2.Body.Close()
 	if resp2.StatusCode != http.StatusOK {
 		t.Fatalf("chat status=%d", resp2.StatusCode)
 	}
@@ -299,7 +299,7 @@ func TestHandleProxyWithModelRewriteAndAPIKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.CloseDatabase(database)
+	defer func() { _ = db.CloseDatabase(database) }()
 	if err := db.InitDB(database, "sqlite"); err != nil {
 		t.Fatalf("init db: %v", err)
 	}
@@ -333,7 +333,7 @@ func TestHandleProxyWithModelRewriteAndAPIKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("proxy post: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("status=%d body=%s", resp.StatusCode, string(body))
@@ -363,7 +363,7 @@ func TestHandleProxyBackendKeyDoesNotOverrideClientKeyWhenEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.CloseDatabase(database)
+	defer func() { _ = db.CloseDatabase(database) }()
 	if err := db.InitDB(database, "sqlite"); err != nil {
 		t.Fatalf("init db: %v", err)
 	}
@@ -401,7 +401,7 @@ func TestHandleProxyBackendKeyDoesNotOverrideClientKeyWhenEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("proxy do: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if gotAuth != "Bearer client-key" {
 		t.Fatalf("backend received Authorization=%q, want client-key to pass through", gotAuth)
 	}
@@ -423,7 +423,7 @@ func TestHandleProxyStripsVersionPrefixWhenBackendHasV1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.CloseDatabase(database)
+	defer func() { _ = db.CloseDatabase(database) }()
 	if err := db.InitDB(database, "sqlite"); err != nil {
 		t.Fatalf("init db: %v", err)
 	}
@@ -432,7 +432,6 @@ func TestHandleProxyStripsVersionPrefixWhenBackendHasV1(t *testing.T) {
 	backends := []config.BackendConfig{
 		{Name: "qwen", URL: backend.URL + "/v1", Weight: 1, Model: "qwen"},
 	}
-
 	svc := &Server{
 		cfg: config.Config{
 			ListenAddr:      ":0",
@@ -457,7 +456,7 @@ func TestHandleProxyStripsVersionPrefixWhenBackendHasV1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("proxy post: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("status=%d body=%s", resp.StatusCode, string(body))

@@ -133,7 +133,7 @@ func TestLoadYAMLConfigRetentionZero(t *testing.T) {
 	if legacy := cfg.ToLegacy(); legacy.RetentionDays != 0 {
 		t.Fatalf("legacy retention_days=%d, want 0", legacy.RetentionDays)
 	}
-	if !(cfg.Proxy.PollBackendMetrics != nil && *cfg.Proxy.PollBackendMetrics) {
+	if cfg.Proxy.PollBackendMetrics == nil || !*cfg.Proxy.PollBackendMetrics {
 		t.Fatalf("expected poll_backend_metrics=true")
 	}
 	if cfg.Proxy.PollInterval != 10 {

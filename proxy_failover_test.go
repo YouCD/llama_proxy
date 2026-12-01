@@ -89,7 +89,7 @@ func TestHandleProxyFailoverOnConnectionError(t *testing.T) {
 	defer proxy.Close()
 
 	resp := postCompletion(t, proxy.URL, nil)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d, want 200 after failover", resp.StatusCode)
 	}
@@ -124,7 +124,7 @@ func TestHandleProxyFailoverOn5xx(t *testing.T) {
 	defer proxy.Close()
 
 	resp := postCompletion(t, proxy.URL, nil)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d, want 200 after failover", resp.StatusCode)
 	}
@@ -159,7 +159,7 @@ func TestHandleProxyFailoverOn4xx(t *testing.T) {
 	defer proxy.Close()
 
 	resp := postCompletion(t, proxy.URL, nil)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d, want 200 after failover on 404", resp.StatusCode)
 	}
@@ -197,7 +197,7 @@ func TestHandleProxyFailoverExhaustedMixedStatus(t *testing.T) {
 	defer proxy.Close()
 
 	resp := postCompletion(t, proxy.URL, nil)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	// 顶层状态码 = 最后一个后端（b-500）的真实状态码。
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("status=%d, want 500 (last backend's status)", resp.StatusCode)
@@ -238,7 +238,7 @@ func TestHandleProxyFailoverExhausted(t *testing.T) {
 	defer proxy.Close()
 
 	resp := postCompletion(t, proxy.URL, nil)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status=%d, want 502 when all backends fail", resp.StatusCode)
 	}

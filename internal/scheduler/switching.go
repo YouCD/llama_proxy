@@ -317,7 +317,7 @@ func (s *Scheduler) fetchReadiness(ctx context.Context, url, apiKey string) ([]b
 	if err != nil {
 		return nil, false
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 500 {
 		return nil, false
 	}

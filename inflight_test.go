@@ -36,7 +36,7 @@ func TestInflightRegistry(t *testing.T) {
 		t.Fatalf("expected 1 inflight, got %d", len(list))
 	}
 	if list[0].ClientIP != "10.0.0.7" || list[0].UserAgent != "Mozilla/5.0 TestAgent/1.0" {
-		t.Fatalf("inflight info mismatch: %+v", list[0])
+		t.Fatalf("inflight info mismatch: ip=%q ua=%q", list[0].ClientIP, list[0].UserAgent) // 不能整体打印 list[0]：inflightInfo 含 sync.Mutex（copylocks）
 	}
 
 	// 移除不存在的 ID 不应改变状态。
@@ -82,7 +82,7 @@ func TestInflightProxyLifecycle(t *testing.T) {
 			t.Errorf("proxy request: %v", err)
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		_, _ = io.ReadAll(resp.Body)
 		done <- resp.StatusCode
 	}()
@@ -91,9 +91,8 @@ func TestInflightProxyLifecycle(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	var found *inflightInfo
 	for time.Now().Before(deadline) {
-		for _, it := range svc.inflightList() {
-			found = &it
-			break
+		if list := svc.inflightList(); len(list) > 0 {
+			found = &list[0]
 		}
 		if found != nil {
 			break
@@ -151,7 +150,7 @@ func TestInflightEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get inflight: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d", resp.StatusCode)
 	}

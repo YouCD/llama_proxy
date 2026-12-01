@@ -62,7 +62,7 @@ func ClientIP(r *http.Request) string {
 var ErrTooLarge = errors.New("body exceeds max size")
 
 func ReadWithLimit(rc io.ReadCloser, maxBytes int64) ([]byte, error) {
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 	if maxBytes <= 0 {
 		return io.ReadAll(rc)
 	}

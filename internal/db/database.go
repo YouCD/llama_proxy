@@ -35,7 +35,7 @@ func CloseDatabase(db Database) error {
 
 // IsPostgresDB 判断 GORM 句柄底层是否为 PostgreSQL。
 func IsPostgresDB(db Database) bool {
-	return db.Dialector.Name() == "postgres"
+	return db.Name() == "postgres"
 }
 
 func NewDatabase(cfg config.DatabaseConfig, dataDir, logLevel string) (Database, error) {
@@ -148,7 +148,7 @@ func ensurePostgresDatabase(dsn string) error {
 	if err != nil {
 		return fmt.Errorf("open postgresql admin connection: %w", err)
 	}
-	defer admin.Close()
+	defer func() { _ = admin.Close() }()
 	if err := admin.Ping(); err != nil {
 		return fmt.Errorf("cannot connect to postgres maintenance database for auto-create: %w", err)
 	}

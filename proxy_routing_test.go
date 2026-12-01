@@ -56,7 +56,7 @@ func doRoutingProxy(t *testing.T, proxyURL, ua string, headers map[string]string
 	if err != nil {
 		t.Fatalf("proxy do: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != want {
 		t.Fatalf("status=%d, want %d", resp.StatusCode, want)
 	}
@@ -182,7 +182,7 @@ func TestRoutingRuleEmptyPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("proxy do: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status=%d, want 400", resp.StatusCode)
 	}

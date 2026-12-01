@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -46,7 +47,7 @@ func TestResolveServerPIDSelf(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	port := l.Addr().(*net.TCPAddr).Port
 	pid, err := resolveServerPID(port)
 	if err != nil {
@@ -90,7 +91,15 @@ func TestKillTreeGroupLeader(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	select {
-	case <-done:
+	case waitErr := <-done:
+		// killTree 以 SIGTERM 终止，Wait 对信号退出返回错误，属预期；仅接受信号退出。
+		var exitErr *exec.ExitError
+		if !errors.As(waitErr, &exitErr) {
+			t.Fatalf("cmd.Wait: %v", waitErr)
+		}
+		if ws, ok := exitErr.Sys().(syscall.WaitStatus); !ok || ws.Signal() != syscall.SIGTERM {
+			t.Fatalf("cmd.Wait: %v (want signal: terminated)", waitErr)
+		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("process not terminated by killTree")
 	}
@@ -122,7 +131,15 @@ func TestKillTreeDescendants(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	select {
-	case <-done:
+	case waitErr := <-done:
+		// killTree 以 SIGTERM 终止，Wait 对信号退出返回错误，属预期；仅接受信号退出。
+		var exitErr *exec.ExitError
+		if !errors.As(waitErr, &exitErr) {
+			t.Fatalf("cmd.Wait: %v", waitErr)
+		}
+		if ws, ok := exitErr.Sys().(syscall.WaitStatus); !ok || ws.Signal() != syscall.SIGTERM {
+			t.Fatalf("cmd.Wait: %v (want signal: terminated)", waitErr)
+		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("sh not terminated by killTree")
 	}

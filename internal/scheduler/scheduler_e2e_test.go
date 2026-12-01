@@ -63,7 +63,7 @@ func verifyModelsServed(t *testing.T, url string) {
 	if err != nil {
 		t.Fatalf("GET %s 失败（进程未真正服务）：%v", url, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET %s 状态码 %d，期望 200", url, resp.StatusCode)
 	}

@@ -115,10 +115,10 @@ func TestDatabaseTypeDetection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer CloseDatabase(database)
+	defer func() { _ = CloseDatabase(database) }()
 
-	if database.Dialector.Name() != "sqlite" {
-		t.Fatalf("sqlite type=%q", database.Dialector.Name())
+	if database.Name() != "sqlite" {
+		t.Fatalf("sqlite type=%q", database.Name())
 	}
 	if IsPostgresDB(database) {
 		t.Fatalf("sqlite reported as postgres")

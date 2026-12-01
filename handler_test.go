@@ -102,7 +102,7 @@ func TestMonitorModelsEndpointViaAPI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get models: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d", resp.StatusCode)
 	}
