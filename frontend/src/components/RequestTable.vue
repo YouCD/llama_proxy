@@ -30,7 +30,7 @@
           </span>
         </template>
       </el-table-column>
-      <el-table-column :label="t('colClient')" width="120" align="center" class-name="lg-hide-narrow">
+      <el-table-column :label="t('colClient')" width="120" class-name="lg-hide-narrow">
         <template #default="{ row }">
           <span class="lg-ip" :title="(row.client_ip || '-') + ' · ' + t('clickToFilter')" @click.stop="onClientIPClick(row)">
             {{ row.client_ip || '-' }}
@@ -44,7 +44,7 @@
           </span>
         </template>
       </el-table-column>
-      <el-table-column :label="t('colUserAgent')" width="110" align="center" class-name="lg-hide-narrow">
+      <el-table-column :label="t('colUserAgent')" width="110"  class-name="lg-hide-narrow">
         <template #default="{ row }">
           <span class="lg-ua" :title="(row.user_agent || '-') + ' · ' + t('clickToFilter')" @click.stop="onUserAgentClick(row)">
             <span class="lg-ua-txt">{{ row.user_agent || '-' }}</span>

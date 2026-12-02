@@ -255,7 +255,7 @@ function option() {
         color: cssColor('--muted'),
         fontSize: 10,
         fontFamily: cssColor('--font-mono'),
-        formatter: (v) => fmtCompact(v),
+        formatter: (v) => (metric.value.kind === 'ms' ? (v === 0 ? '0' : fmtDuration(v)) : fmtCompact(v)),
       },
       splitLine: { lineStyle: { color: cssColor('--line') } },
     },
