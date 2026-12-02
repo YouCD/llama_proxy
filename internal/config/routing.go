@@ -1,13 +1,21 @@
-// Package config 定义 YAML 配置结构与运行时（legacy）配置。
-// 配置通过 viper 读取文件并解码（mapstructure 标签），解码后应用默认值，
-// 再用 go-playground/validator 做声明式校验，最后做跨字段/业务校验。
 package config
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+)
+
+// 静态错误：动态上下文（规则序号、模型 ID、端口）经 %w 包装附加。
+var (
+	errLegacyRoutingField = errors.New("旧字段 match/user_agent_contains 已移除，请改写为 header（如 User-Agent: \"完整User-Agent值\"）")
+	errRoutingPoolEmpty   = errors.New("pool 不能为空")
+	errRoutingHeaderEmpty = errors.New("header 不能为空（需配置至少一个请求头条件）")
+	errProxyIDCollision   = errors.New("与代理占位 ID llama_proxy 冲突（llama_proxy 保留用于轮询负载均衡）")
+	errModelIDDup         = errors.New("模型 ID 重复（具体模型 ID 必须唯一对应一个后端/进程）")
+	errPortConflict       = errors.New("监听端口冲突（同时运行的进程争抢同一监听端口）")
 )
 
 // RoutingConfig 描述按客户端特征路由到指定标签池的规则表。
@@ -41,14 +49,14 @@ func checkLegacyRouting(data []byte) error {
 		} `yaml:"routing"`
 	}
 	if err := yaml.Unmarshal(data, &legacy); err != nil {
-		return err
+		return fmt.Errorf("unmarshal legacy routing config: %w", err)
 	}
 	if legacy.Routing == nil {
 		return nil
 	}
 	for i, lr := range legacy.Routing.Rules {
 		if lr.Match != nil || lr.UserAgentContains != "" {
-			return fmt.Errorf("routing.rules[%d]: 旧字段 match/user_agent_contains 已移除，请改写为 header（如 User-Agent: \"完整User-Agent值\"）", i)
+			return fmt.Errorf("routing.rules[%d]: %w", i, errLegacyRoutingField)
 		}
 	}
 	return nil
@@ -62,10 +70,10 @@ func validateRouting(rc *RoutingConfig) error {
 	}
 	for i, rr := range rc.Rules {
 		if strings.TrimSpace(rr.Pool) == "" {
-			return fmt.Errorf("routing.rules[%d]: pool 不能为空", i)
+			return fmt.Errorf("routing.rules[%d]: %w", i, errRoutingPoolEmpty)
 		}
 		if len(rr.Header) == 0 {
-			return fmt.Errorf("routing.rules[%d]: header 不能为空（需配置至少一个请求头条件）", i)
+			return fmt.Errorf("routing.rules[%d]: %w", i, errRoutingHeaderEmpty)
 		}
 	}
 	return nil

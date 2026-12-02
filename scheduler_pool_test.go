@@ -31,14 +31,23 @@ func (r *backendRecorder) snapshot() (int, []string) {
 }
 
 // newRecordingBackend 返回一个记录请求数与收到 Authorization 的假后端。
+// GET（就绪探测）返回不含被测模型的 models 列表，使调度器 tryAdopt 的身份校验
+// 拒绝接管（不把假后端误认为常驻进程）；POST（代理转发）返回 chat 响应。
 func newRecordingBackend() (*httptest.Server, *backendRecorder) {
 	rec := &backendRecorder{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rec.mu.Lock()
-		rec.count++
-		rec.auths = append(rec.auths, r.Header.Get("Authorization"))
-		rec.mu.Unlock()
+		// 只统计代理转发流量（POST）；GET 是调度器内部的就绪/接管探测。
+		if r.Method == http.MethodPost {
+			rec.mu.Lock()
+			rec.count++
+			rec.auths = append(rec.auths, r.Header.Get("Authorization"))
+			rec.mu.Unlock()
+		}
 		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"data":[{"id":"not-under-test"}]}`)
+			return
+		}
 		_, _ = io.WriteString(w, `{"model":"m","usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
 	}))
 	return srv, rec
@@ -226,10 +235,18 @@ func TestHandleProxySchedulerKeyIsolation(t *testing.T) {
 	var mu sync.Mutex
 	var gotAuth []string
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		gotAuth = append(gotAuth, r.Header.Get("Authorization"))
-		mu.Unlock()
+		// 只统计代理转发流量（POST）；GET 是调度器内部的就绪/接管探测。
+		if r.Method == http.MethodPost {
+			mu.Lock()
+			gotAuth = append(gotAuth, r.Header.Get("Authorization"))
+			mu.Unlock()
+		}
 		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			// 就绪探测：返回不含被测模型的 models 列表，阻止 tryAdopt 接管。
+			_, _ = io.WriteString(w, `{"data":[{"id":"not-under-test"}]}`)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, `{"model":"m","usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
 	}))

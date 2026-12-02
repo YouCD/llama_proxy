@@ -1,7 +1,7 @@
-// Package store 封装请求持久化、原始报文存储与统计查询。
 package store
 
 import (
+	"fmt"
 	"time"
 
 	"llama_proxy/internal/db"
@@ -14,7 +14,7 @@ func (st *Store) GetBackendMetrics(limit int) ([]map[string]any, error) {
 	rows, err := st.db.Raw(`SELECT created_at, backend_url, metric_name, metric_value
 		FROM backend_metrics ORDER BY created_at DESC, id DESC LIMIT ?`, limit).Rows()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query backend metrics: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -25,7 +25,7 @@ func (st *Store) GetBackendMetrics(limit int) ([]map[string]any, error) {
 		var metricName string
 		var metricValue float64
 		if err := rows.Scan(&createdAt, &backendURL, &metricName, &metricValue); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scan backend metrics row: %w", err)
 		}
 		out = append(out, map[string]any{
 			"created_at":   createdAt,
@@ -34,7 +34,10 @@ func (st *Store) GetBackendMetrics(limit int) ([]map[string]any, error) {
 			"metric_value": metricValue,
 		})
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, fmt.Errorf("scan backend metrics: %w", err)
+	}
+	return out, nil
 }
 
 func (st *Store) RecordBackendMetrics(baseURL string, metrics map[string]float64) error {
@@ -42,19 +45,26 @@ func (st *Store) RecordBackendMetrics(baseURL string, metrics map[string]float64
 		return nil
 	}
 	now := st.createdAtValue(time.Now().UTC())
-	return db.RetryWrite(func() error {
+	err := db.RetryWrite(func() error {
 		tx := st.db.Begin()
 		if tx.Error != nil {
-			return tx.Error
+			return fmt.Errorf("begin backend metrics tx: %w", tx.Error)
 		}
 		for name, value := range metrics {
 			if err := tx.Exec(`INSERT INTO backend_metrics (created_at, backend_url, metric_name, metric_value) VALUES (?, ?, ?, ?)`, now, baseURL, name, value).Error; err != nil {
 				_ = tx.Rollback()
-				return err
+				return fmt.Errorf("insert backend metric %s: %w", name, err)
 			}
 		}
-		return tx.Commit().Error
+		if err := tx.Commit().Error; err != nil {
+			return fmt.Errorf("commit backend metrics tx: %w", err)
+		}
+		return nil
 	})
+	if err != nil {
+		return fmt.Errorf("record backend metrics for %s: %w", baseURL, err)
+	}
+	return nil
 }
 
 // DataDir 返回原始报文与本地数据目录。

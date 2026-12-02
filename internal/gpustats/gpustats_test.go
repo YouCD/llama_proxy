@@ -1,16 +1,17 @@
 package gpustats
 
 import (
+	"context"
 	"errors"
 	"testing"
 )
 
 func TestQueryParse(t *testing.T) {
-	run := func() ([]byte, error) {
+	run := func(context.Context) ([]byte, error) {
 		return []byte("0, NVIDIA H100 80GB HBM3, 73, 61440, 81520, 55, 62, 350.50\n" +
 			"1, NVIDIA H100 80GB HBM3, 0, 1024, 81520, [N/A], 35, 71.20\n"), nil
 	}
-	snap := query(run)
+	snap := query(context.Background(), run)
 	if !snap.Available {
 		t.Fatalf("expected available snapshot, got error: %s", snap.Error)
 	}
@@ -30,8 +31,8 @@ func TestQueryParse(t *testing.T) {
 }
 
 func TestQueryNoSMI(t *testing.T) {
-	run := func() ([]byte, error) { return nil, errors.New("nvidia-smi not found") }
-	snap := query(run)
+	run := func(context.Context) ([]byte, error) { return nil, errors.New("nvidia-smi not found") }
+	snap := query(context.Background(), run)
 	if snap.Available {
 		t.Fatal("expected unavailable snapshot")
 	}

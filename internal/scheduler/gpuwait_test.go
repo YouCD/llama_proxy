@@ -12,7 +12,7 @@ func fakeSmi(t *testing.T, seq []int) {
 	t.Helper()
 	calls := 0
 	old := smiMemUsedFn
-	smiMemUsedFn = func() ([]int, error) {
+	smiMemUsedFn = func(context.Context) ([]int, error) {
 		if calls >= len(seq) {
 			return []int{seq[len(seq)-1]}, nil
 		}
@@ -53,7 +53,7 @@ func TestWaitForGPUReleaseUnchanged(t *testing.T) {
 func TestWaitForGPUReleaseNoGPU(t *testing.T) {
 	s := newTestScheduler(t, time.Hour)
 	old := smiMemUsedFn
-	smiMemUsedFn = func() ([]int, error) { return nil, syscall.ENOENT }
+	smiMemUsedFn = func(context.Context) ([]int, error) { return nil, syscall.ENOENT }
 	t.Cleanup(func() { smiMemUsedFn = old })
 	s.waitForGPURelease(context.Background(), 40000, time.Second) // 应立即返回
 }
@@ -71,7 +71,7 @@ func TestWaitForGPUReleaseTimeout(t *testing.T) {
 
 func TestQuerySmiMemUsedParsesOutput(t *testing.T) {
 	// 无 GPU 环境该函数应报错（不 panic）；有 GPU 环境应返回非负读数。
-	used, err := querySmiMemUsed()
+	used, err := querySmiMemUsed(context.Background())
 	if err != nil {
 		return // 无 GPU，跳过
 	}

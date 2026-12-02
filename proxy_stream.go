@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -13,11 +14,11 @@ import (
 	"llama_proxy/internal/meta"
 )
 
-func readLimited(body io.Reader, cap int) ([]byte, bool) {
-	raw, _ := io.ReadAll(io.LimitReader(body, int64(cap)+1))
-	truncated := len(raw) > cap
+func readLimited(body io.Reader, limit int) ([]byte, bool) {
+	raw, _ := io.ReadAll(io.LimitReader(body, int64(limit)+1))
+	truncated := len(raw) > limit
 	if truncated {
-		raw = raw[:cap]
+		raw = raw[:limit]
 	}
 	return raw, truncated
 }
@@ -33,9 +34,11 @@ func isStreamingResponse(resp *http.Response, reqStreaming bool) bool {
 }
 
 // streamCopy 普通响应的流式转发：边读边写、边刷盘，同时限量采样到 capture。
-func streamCopy(w http.ResponseWriter, src io.Reader, capture *meta.LimitedBuffer, started time.Time) (copied int64, firstByteMs float64, err error) {
+func streamCopy(w http.ResponseWriter, src io.Reader, capture *meta.LimitedBuffer, started time.Time) (int64, float64, error) {
 	flusher, _ := w.(http.Flusher)
 	buf := make([]byte, 32*1024)
+	var copied int64
+	firstByteMs := 0.0
 	seenFirst := false
 	for {
 		n, rerr := src.Read(buf)
@@ -44,15 +47,8 @@ func streamCopy(w http.ResponseWriter, src io.Reader, capture *meta.LimitedBuffe
 				seenFirst = true
 				firstByteMs = float64(time.Since(started).Milliseconds())
 			}
-			chunk := buf[:n]
-			wn, werr := w.Write(chunk)
-			if wn > 0 {
-				copied += int64(wn)
-				_, _ = capture.Write(chunk[:wn])
-				if flusher != nil {
-					flusher.Flush()
-				}
-			}
+			wn, werr := writeChunk(w, flusher, capture, buf[:n])
+			copied += int64(wn)
 			if werr != nil {
 				return copied, firstByteMs, werr
 			}
@@ -61,19 +57,38 @@ func streamCopy(w http.ResponseWriter, src io.Reader, capture *meta.LimitedBuffe
 			if errors.Is(rerr, io.EOF) {
 				return copied, firstByteMs, nil
 			}
-			return copied, firstByteMs, rerr
+			return copied, firstByteMs, fmt.Errorf("read response chunk: %w", rerr)
 		}
 	}
+}
+
+// writeChunk 写入单个块并采样到 capture、即时刷盘；写失败时返回包装后的错误，
+// 返回已写字节数。
+func writeChunk(w http.ResponseWriter, flusher http.Flusher, capture *meta.LimitedBuffer, chunk []byte) (int, error) {
+	wn, werr := w.Write(chunk)
+	if wn > 0 {
+		_, _ = capture.Write(chunk[:wn])
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	if werr != nil {
+		return wn, fmt.Errorf("write response data: %w", werr)
+	}
+	return wn, nil
 }
 
 // streamCopySSE 流式响应的逐行转发：额外统计 SSE data 块数量（排除 [DONE]）。
 // onProgress 在每个 data 块到达时回调（firstByteMs 未收到首字节前为 0），供调用方
 // 回写在途请求进度；nil 表示不回调。
-func streamCopySSE(w http.ResponseWriter, src io.Reader, capture *meta.LimitedBuffer, started time.Time, onProgress func(firstByteMs float64, tokens int64)) (copied int64, firstByteMs float64, chunks int64, err error) {
+func streamCopySSE(w http.ResponseWriter, src io.Reader, capture *meta.LimitedBuffer, started time.Time, onProgress func(firstByteMs float64, tokens int64)) (int64, float64, int64, error) {
 	flusher, _ := w.(http.Flusher)
 	reader := bufio.NewReader(src)
-	seenFirst := false
+	var copied int64
+	var chunks int64
 	var estTokens int64
+	firstByteMs := 0.0
+	seenFirst := false
 	for {
 		line, rerr := reader.ReadBytes('\n')
 		if len(line) > 0 {
@@ -81,27 +96,9 @@ func streamCopySSE(w http.ResponseWriter, src io.Reader, capture *meta.LimitedBu
 				seenFirst = true
 				firstByteMs = float64(time.Since(started).Milliseconds())
 			}
-			if bytes.HasPrefix(line, []byte("data:")) {
-				trimmed := strings.TrimSpace(strings.TrimPrefix(string(line), "data:"))
-				if trimmed != "" && trimmed != "[DONE]" {
-					chunks++
-					if onProgress != nil {
-						// 优先用块内真实 usage，否则按 delta 文本长度估算
-						if tokens := estStreamTokens(trimmed, estTokens); tokens >= 0 {
-							estTokens = tokens
-							onProgress(firstByteMs, tokens)
-						}
-					}
-				}
-			}
-			wn, werr := w.Write(line)
-			if wn > 0 {
-				copied += int64(wn)
-				_, _ = capture.Write(line[:wn])
-				if flusher != nil {
-					flusher.Flush()
-				}
-			}
+			chunks += sseLineChunks(line, &estTokens, firstByteMs, onProgress)
+			wn, werr := writeChunk(w, flusher, capture, line)
+			copied += int64(wn)
 			if werr != nil {
 				return copied, firstByteMs, chunks, werr
 			}
@@ -110,9 +107,29 @@ func streamCopySSE(w http.ResponseWriter, src io.Reader, capture *meta.LimitedBu
 			if errors.Is(rerr, io.EOF) {
 				return copied, firstByteMs, chunks, nil
 			}
-			return copied, firstByteMs, chunks, rerr
+			return copied, firstByteMs, chunks, fmt.Errorf("read sse line: %w", rerr)
 		}
 	}
+}
+
+// sseLineChunks 处理单行 SSE：data 块（排除空块与 [DONE]）计数 +1、更新 token 估算
+// 并触发进度回调；返回该行包含的 data 块数（非 data 行为 0）。
+func sseLineChunks(line []byte, estTokens *int64, firstByteMs float64, onProgress func(float64, int64)) int64 {
+	if !bytes.HasPrefix(line, []byte("data:")) {
+		return 0
+	}
+	trimmed := strings.TrimSpace(strings.TrimPrefix(string(line), "data:"))
+	if trimmed == "" || trimmed == "[DONE]" {
+		return 0
+	}
+	if onProgress != nil {
+		// 优先用块内真实 usage，否则按 delta 文本长度估算
+		if tokens := estStreamTokens(trimmed, *estTokens); tokens >= 0 {
+			*estTokens = tokens
+			onProgress(firstByteMs, tokens)
+		}
+	}
+	return 1
 }
 
 // estStreamTokens 解析单个 SSE data 块：含 usage.completion_tokens 时返回真实累计值；

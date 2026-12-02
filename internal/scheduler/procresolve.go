@@ -1,3 +1,5 @@
+package scheduler
+
 // procresolve.go 真实服务进程解析与进程树终止。
 //
 // 模型启动命令可能通过包装脚本把真正的推理服务以 setsid/nohup 派生为独立会话的
@@ -11,18 +13,26 @@
 // 来源：按端口解析持有者 PID（/proc/net/tcp{,6} → socket inode → /proc/<pid>/fd
 // 反查）、判断存活、终止其进程树（会话/进程组 leader 杀整组，否则先收集后代再
 // 逐一信号），并在停止后确认端口监听释放。
-package scheduler
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"llama_proxy/internal/config"
+)
+
+// 静态错误：动态上下文（端口、PID）经 %w 包装附加。
+var (
+	errNoListeningSocket = errors.New("no listening socket found")
+	errNoSocketOwner     = errors.New("no process holds a listening socket")
+	errMalformedProcStat = errors.New("malformed /proc stat")
 )
 
 // readinessPort 从 readiness_url 解析服务监听端口；解析失败返回 0
@@ -80,7 +90,7 @@ func listenSocketInode(port int) (uint64, error) {
 			return inode, nil
 		}
 	}
-	return 0, fmt.Errorf("no listening socket found on port %d", port)
+	return 0, fmt.Errorf("%w on port %d", errNoListeningSocket, port)
 }
 
 // resolveServerPID 返回在指定端口上处于 LISTEN 状态的套接字持有进程 PID。
@@ -94,7 +104,7 @@ func resolveServerPID(port int) (int, error) {
 	target := fmt.Sprintf("socket:[%d]", inode)
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("read /proc: %w", err)
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
@@ -118,7 +128,7 @@ func resolveServerPID(port int) (int, error) {
 			}
 		}
 	}
-	return 0, fmt.Errorf("no process holds a listening socket on port %d", port)
+	return 0, fmt.Errorf("%w on port %d", errNoSocketOwner, port)
 }
 
 // pidAlive 报告指定 PID 是否存活（signal 0 探活，不发送实际信号）。
@@ -134,20 +144,20 @@ func pidAlive(pid int) bool {
 func procGroupID(pid int) (int, error) {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("read /proc stat for %d: %w", pid, err)
 	}
 	s := string(data)
 	end := strings.LastIndex(s, ")")
 	if end < 0 || end+2 >= len(s) {
-		return 0, fmt.Errorf("malformed /proc/%d/stat", pid)
+		return 0, fmt.Errorf("%w: pid %d", errMalformedProcStat, pid)
 	}
 	fields := strings.Fields(s[end+1:])
 	if len(fields) < 3 {
-		return 0, fmt.Errorf("malformed /proc/%d/stat", pid)
+		return 0, fmt.Errorf("%w: pid %d", errMalformedProcStat, pid)
 	}
 	gid, err := strconv.Atoi(fields[2])
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("parse pgrp for pid %d: %w", pid, err)
 	}
 	return gid, nil
 }
@@ -224,7 +234,10 @@ func killTree(pid, group int, sig syscall.Signal) error {
 		return nil
 	}
 	if group == pid {
-		return syscall.Kill(-pid, sig)
+		if err := syscall.Kill(-pid, sig); err != nil {
+			return fmt.Errorf("kill process group %d: %w", pid, err)
+		}
+		return nil
 	}
 	var firstErr error
 	for _, p := range collectTree(pid) {
@@ -236,7 +249,7 @@ func killTree(pid, group int, sig syscall.Signal) error {
 		}
 	}
 	if err := syscall.Kill(pid, sig); err != nil && firstErr == nil {
-		firstErr = err
+		firstErr = fmt.Errorf("kill pid %d: %w", pid, err)
 	}
 	return firstErr
 }
@@ -252,20 +265,10 @@ func portListenerGone(port int) bool {
 
 // pidIn 报告 pid 是否出现在列表内。
 func pidIn(pids []int, pid int) bool {
-	for _, p := range pids {
-		if p == pid {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(pids, pid)
 }
 
 // anyAlive 报告列表中是否还有存活进程。
 func anyAlive(pids []int) bool {
-	for _, p := range pids {
-		if pidAlive(p) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(pids, pidAlive)
 }

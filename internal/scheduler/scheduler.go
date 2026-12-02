@@ -1,3 +1,6 @@
+// Package scheduler 管理本地模型进程的生命周期：按需启动与就绪探测、coding/background
+// 整组切换、启动失败退避、闲置休眠与崩溃恢复、per-GPU 独占仲裁，并向代理池上报
+// 就绪的本地节点（LocalNodes）。
 package scheduler
 
 import (
@@ -8,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -105,7 +109,7 @@ type Scheduler struct {
 	started      bool
 
 	// failCount/nextRestartAt 跟踪"启动失败退避"：模型进程在未就绪前退出
-	//（启动失败/崩溃）时累加计数，退避窗口内不重复拉起同一模型，防止必然失败
+	// （启动失败/崩溃）时累加计数，退避窗口内不重复拉起同一模型，防止必然失败
 	// 的启动（如 vLLM 因 vm.overcommit_memory 取消启动）被请求风暴反复触发。
 	// 模型就绪后清零。failBackoff 为基础退避时长（翻倍递增，上限 5min）。
 	failCount     map[string]int
@@ -124,7 +128,16 @@ type Scheduler struct {
 // maxStartupBackoff 是启动失败退避的上限。
 const maxStartupBackoff = 5 * time.Minute
 
-// NewScheduler 基于调度配置创建一个调度器。日志走全局 log（[scheduler] 前缀）。
+// 静态错误：动态上下文（模型 ID、重试时刻、GPU 占用方）经 %w 包装附加，
+// 错误身份稳定，调用方可用 errors.Is 判别。
+var (
+	errModelNotConfigured  = errors.New("model is not configured in scheduling")
+	errStartupBackoff      = errors.New("model failed to start repeatedly")
+	errNotWokenBySwitch    = errors.New("model not woken by group switch")
+	errGPULockedByResident = errors.New("gpu 被常驻模型独占（全程在线不可抢占），模型无法加载")
+)
+
+// New 基于调度配置创建一个调度器。日志走全局 log（[scheduler] 前缀）。
 func New(cfg *config.SchedulingConfig, lease time.Duration, sw config.SwitchConfig, client *http.Client) *Scheduler {
 	return &Scheduler{
 		cfg:           cfg,
@@ -292,12 +305,128 @@ func (s *Scheduler) Shutdown() {
 func (s *Scheduler) EnsureModel(ctx context.Context, modelID string) (chan struct{}, error) {
 	entry := s.cfg.Entry(modelID)
 	if entry == nil {
-		return nil, fmt.Errorf("model %q is not configured in scheduling", modelID)
+		return nil, fmt.Errorf("%w: %q", errModelNotConfigured, modelID)
 	}
 	if entry.Mode == config.ModeCoding {
 		return s.ensureCoding(ctx, modelID)
 	}
 	return s.ensureBackground(ctx, modelID)
+}
+
+// TouchCoding 刷新开发租约时间。每次收到 coding 模式模型流量都应调用。
+func (s *Scheduler) TouchCoding() {
+	s.mu.Lock()
+	s.lastCodingAt = time.Now()
+	s.mu.Unlock()
+}
+
+// TouchModel 刷新指定模型最近一次被请求的时间。代理层在命中本地 background 调度
+// 模型时调用，用于休眠判定（距最近一次请求超过 sleep_timeout 且无在途请求才睡）。
+func (s *Scheduler) TouchModel(modelID string) {
+	s.mu.Lock()
+	s.lastActiveAt[modelID] = time.Now()
+	s.mu.Unlock()
+}
+
+// ModelEnter 把指定模型的在途请求计数 +1。代理层转发到本地调度模型前调用。
+func (s *Scheduler) ModelEnter(modelID string) {
+	s.mu.Lock()
+	s.inflight[modelID]++
+	s.mu.Unlock()
+}
+
+// ModelLeave 把指定模型的在途请求计数 -1（下限 0）。代理层请求结束时调用。
+func (s *Scheduler) ModelLeave(modelID string) {
+	s.mu.Lock()
+	if s.inflight[modelID] > 0 {
+		s.inflight[modelID]--
+	}
+	s.mu.Unlock()
+}
+
+// IsCodingActive 报告当前是否处于开发状态：coding 模式模型进程正在运行
+// （服务中或加载中）。进程已退出时返回 false——死亡的 coding 进程不占用
+// background 模型，也不应让 background 请求在租约窗口内持续被 503 拒绝；
+// 租约到期后的自动切回由 Loop 的租约分支负责。
+func (s *Scheduler) IsCodingActive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.codingProcRunningLocked()
+}
+
+// BaseURLFor 返回指定模型进程就绪时的转发基址（含 /v1 前缀）。
+// 该模型进程未就绪（未运行/启动中/崩溃）时返回空串。
+func (s *Scheduler) BaseURLFor(modelID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sl := s.procs[modelID]
+	if sl == nil || !sl.readyOK {
+		return ""
+	}
+	if e := s.cfg.Entry(modelID); e != nil {
+		return apiBaseFromReadiness(e.ReadinessURL)
+	}
+	return ""
+}
+
+// APIKeyFor 返回指定模型进程自身的 API Key，供代理转发时覆盖 Authorization，
+// 使客户端 key 与后端 key 隔离。未配置或该模型进程未就绪时返回空串。
+func (s *Scheduler) APIKeyFor(modelID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sl := s.procs[modelID]
+	if sl == nil || !sl.readyOK {
+		return ""
+	}
+	if e := s.cfg.Entry(modelID); e != nil {
+		return e.APIKey
+	}
+	return ""
+}
+
+// LocalNode 描述本地进程作为代理池动态节点的信息。
+type LocalNode struct {
+	BaseURL string
+	ModelID string
+	Weight  int
+	Tags    []string
+	APIKey  string
+}
+
+// LocalNodes 报告当前已就绪、可作为代理池后端节点的本地 background 成员列表：
+// background 组态下每个就绪成员一个节点（并行参与负载均衡）；coding 态（本地节点
+// 全部停止）或成员未就绪时无节点。返回切片按 ModelID 字典序排序：调用方以列表顺序
+// 构造去重签名（如代理池的入池同步），map 迭代的随机顺序会导致签名每秒抖动、池被
+// 无谓重建并反复打池日志。
+func (s *Scheduler) LocalNodes() []LocalNode {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.codingModel != "" {
+		return nil
+	}
+	var out []LocalNode
+	for id, sl := range s.procs {
+		if !sl.readyOK {
+			continue
+		}
+		e := s.cfg.Entry(id)
+		if e == nil || e.Mode != config.ModeBackground {
+			continue
+		}
+		// no_pool 模型不加入代理池（仅按模型 ID 直连），不返回为池节点。
+		if e.NoPool {
+			continue
+		}
+		out = append(out, LocalNode{
+			BaseURL: apiBaseFromReadiness(e.ReadinessURL),
+			ModelID: id,
+			Weight:  e.Weight,
+			Tags:    e.Tags,
+			APIKey:  e.APIKey,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ModelID < out[j].ModelID })
+	return out
 }
 
 // ensureCoding 确保 coding 模型进程已就绪：已就绪直接返回；进程在运行但未就绪
@@ -311,13 +440,13 @@ func (s *Scheduler) ensureCoding(ctx context.Context, modelID string) (chan stru
 		return ch, nil
 	}
 	// 启动失败退避：模型刚因启动失败/崩溃退出且退避窗口未过时，不重复拉起
-	//（避免必然失败的启动被请求风暴反复触发），直接返回明确错误。
+	// （避免必然失败的启动被请求风暴反复触发），直接返回明确错误。
 	if s.backoffActiveLocked(modelID) {
 		nt := s.nextRestartAt[modelID]
 		n := s.failCount[modelID]
 		s.mu.Unlock()
-		return nil, fmt.Errorf("model %q failed to start %d time(s) in a row; retrying at %s",
-			modelID, n, nt.Format(time.RFC3339))
+		return nil, fmt.Errorf("%w: %q (%d time(s) in a row; retrying at %s)",
+			errStartupBackoff, modelID, n, nt.Format(time.RFC3339))
 	}
 	s.mu.Unlock()
 
@@ -423,7 +552,7 @@ func (s *Scheduler) ensureBackground(ctx context.Context, modelID string) (chan 
 		// 防御：switchTo 对休眠成员不返回就绪 channel（组切换不打扰休眠）。上方首段
 		// 检查本应已唤醒休眠成员；若仍走到这里，返回显式错误而非 nil channel
 		// （nil channel 会让代理层永久阻塞）。
-		return nil, fmt.Errorf("model %s not woken by group switch", modelID)
+		return nil, fmt.Errorf("%w: %s", errNotWokenBySwitch, modelID)
 	}
 	return ch, err
 }
@@ -443,13 +572,13 @@ func (s *Scheduler) ensureOnDemandBackground(ctx context.Context, modelID string
 		return ch, nil
 	}
 	// 启动失败退避：模型刚因启动失败/崩溃退出且退避窗口未过时，不重复拉起
-	//（避免必然失败的启动被请求风暴反复触发），直接返回明确错误。
+	// （避免必然失败的启动被请求风暴反复触发），直接返回明确错误。
 	if s.backoffActiveLocked(modelID) {
 		nt := s.nextRestartAt[modelID]
 		n := s.failCount[modelID]
 		s.mu.Unlock()
-		return nil, fmt.Errorf("model %q failed to start %d time(s) in a row; retrying at %s",
-			modelID, n, nt.Format(time.RFC3339))
+		return nil, fmt.Errorf("%w: %q (%d time(s) in a row; retrying at %s)",
+			errStartupBackoff, modelID, n, nt.Format(time.RFC3339))
 	}
 	s.mu.Unlock()
 
@@ -493,12 +622,13 @@ func (s *Scheduler) ensureOnDemandBackground(ctx context.Context, modelID string
 		s.mu.Lock()
 		preempted := s.preempted
 		s.mu.Unlock()
-		if errors.Is(err, context.Canceled) && preempted {
+		switch {
+		case errors.Is(err, context.Canceled) && preempted:
 			log.WithCtx(ctx).Infof("[scheduler] on-demand start of %s preempted by higher-priority request", modelID)
-		} else if errors.Is(err, context.Canceled) {
+		case errors.Is(err, context.Canceled):
 			// 调用方 ctx 取消（优雅关停）：与抢占区分，避免日志误报。
 			log.WithCtx(ctx).Infof("[scheduler] on-demand start of %s canceled (shutdown in progress)", modelID)
-		} else {
+		default:
 			// 进程可能仍在加载（如启动超时）：槽位仍在 procs/expected 中，
 			// reconcile 探活循环就绪后会接管并关闭 readyCh。
 			log.WithCtx(ctx).Warnf("[scheduler] on-demand start of %s failed: %v", modelID, err)
@@ -538,7 +668,7 @@ func (s *Scheduler) acquireGPU(ctx context.Context, id string) error {
 		return nil
 	}
 	if oe := s.cfg.Entry(owner); oe.Resident {
-		return fmt.Errorf("gpu %s 被常驻模型 %s 独占（全程在线不可抢占），模型 %s 无法加载", e.GPU, owner, id)
+		return fmt.Errorf("%w: gpu=%s resident=%s requested=%s", errGPULockedByResident, e.GPU, owner, id)
 	}
 	log.WithCtx(ctx).Infof("[scheduler] gpu %s busy with %s: evicting to load %s", e.GPU, owner, id)
 	// 优雅排空 owner 的在途请求（上限 drain_timeout，超时强制停止，同整组切换语义）。
@@ -556,41 +686,10 @@ func (s *Scheduler) acquireGPU(ctx context.Context, id string) error {
 	}
 	// 杀前读显存基线：驱动异步回收显存慢于进程退出，等释放完再启动新模型，
 	// 否则大显存模型加载会 OOM 崩溃循环。
-	gpuBaseline := gpuBaselineTotal()
+	gpuBaseline := gpuBaselineTotal(ctx)
 	s.suspendSlot(ctx, owner, ownerSlot)
 	s.waitForGPURelease(ctx, gpuBaseline, 60*time.Second)
 	return nil
-}
-
-// TouchCoding 刷新开发租约时间。每次收到 coding 模式模型流量都应调用。
-func (s *Scheduler) TouchCoding() {
-	s.mu.Lock()
-	s.lastCodingAt = time.Now()
-	s.mu.Unlock()
-}
-
-// TouchModel 刷新指定模型最近一次被请求的时间。代理层在命中本地 background 调度
-// 模型时调用，用于休眠判定（距最近一次请求超过 sleep_timeout 且无在途请求才睡）。
-func (s *Scheduler) TouchModel(modelID string) {
-	s.mu.Lock()
-	s.lastActiveAt[modelID] = time.Now()
-	s.mu.Unlock()
-}
-
-// ModelEnter 把指定模型的在途请求计数 +1。代理层转发到本地调度模型前调用。
-func (s *Scheduler) ModelEnter(modelID string) {
-	s.mu.Lock()
-	s.inflight[modelID]++
-	s.mu.Unlock()
-}
-
-// ModelLeave 把指定模型的在途请求计数 -1（下限 0）。代理层请求结束时调用。
-func (s *Scheduler) ModelLeave(modelID string) {
-	s.mu.Lock()
-	if s.inflight[modelID] > 0 {
-		s.inflight[modelID]--
-	}
-	s.mu.Unlock()
 }
 
 // idleForSleep 报告指定模型是否闲置到可休眠：无在途请求，且距最近一次请求（或
@@ -603,16 +702,6 @@ func (s *Scheduler) idleForSleep(id string, timeout time.Duration) bool {
 	}
 	last := s.lastActiveAt[id]
 	return !last.IsZero() && time.Since(last) > timeout
-}
-
-// IsCodingActive 报告当前是否处于开发状态：coding 模式模型进程正在运行
-// （服务中或加载中）。进程已退出时返回 false——死亡的 coding 进程不占用
-// background 模型，也不应让 background 请求在租约窗口内持续被 503 拒绝；
-// 租约到期后的自动切回由 Loop 的租约分支负责。
-func (s *Scheduler) IsCodingActive() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.codingProcRunningLocked()
 }
 
 // codingSlotReadyLocked 报告当前 coding 模型槽位是否已就绪。调用方须持有 s.mu。
@@ -685,78 +774,6 @@ func (s *Scheduler) codingProcRunningLocked() bool {
 		}
 	}
 	return false
-}
-
-// BaseURLFor 返回指定模型进程就绪时的转发基址（含 /v1 前缀）。
-// 该模型进程未就绪（未运行/启动中/崩溃）时返回空串。
-func (s *Scheduler) BaseURLFor(modelID string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	sl := s.procs[modelID]
-	if sl == nil || !sl.readyOK {
-		return ""
-	}
-	if e := s.cfg.Entry(modelID); e != nil {
-		return apiBaseFromReadiness(e.ReadinessURL)
-	}
-	return ""
-}
-
-// APIKeyFor 返回指定模型进程自身的 API Key，供代理转发时覆盖 Authorization，
-// 使客户端 key 与后端 key 隔离。未配置或该模型进程未就绪时返回空串。
-func (s *Scheduler) APIKeyFor(modelID string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	sl := s.procs[modelID]
-	if sl == nil || !sl.readyOK {
-		return ""
-	}
-	if e := s.cfg.Entry(modelID); e != nil {
-		return e.APIKey
-	}
-	return ""
-}
-
-// LocalNode 描述本地进程作为代理池动态节点的信息。
-type LocalNode struct {
-	BaseURL string
-	ModelID string
-	Weight  int
-	Tags    []string
-	APIKey  string
-}
-
-// LocalNodes 报告当前已就绪、可作为代理池后端节点的本地 background 成员列表：
-// background 组态下每个就绪成员一个节点（并行参与负载均衡）；coding 态（本地节点
-// 全部停止）或成员未就绪时无节点。
-func (s *Scheduler) LocalNodes() []LocalNode {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.codingModel != "" {
-		return nil
-	}
-	var out []LocalNode
-	for id, sl := range s.procs {
-		if !sl.readyOK {
-			continue
-		}
-		e := s.cfg.Entry(id)
-		if e == nil || e.Mode != config.ModeBackground {
-			continue
-		}
-		// no_pool 模型不加入代理池（仅按模型 ID 直连），不返回为池节点。
-		if e.NoPool {
-			continue
-		}
-		out = append(out, LocalNode{
-			BaseURL: apiBaseFromReadiness(e.ReadinessURL),
-			ModelID: id,
-			Weight:  e.Weight,
-			Tags:    e.Tags,
-			APIKey:  e.APIKey,
-		})
-	}
-	return out
 }
 
 // apiBaseFromReadiness 从就绪探测地址推导 llama-server API 基址（scheme://host:port/v1）。

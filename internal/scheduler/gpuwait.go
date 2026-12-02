@@ -1,10 +1,12 @@
+package scheduler
+
 // gpuwait.go 显存释放等待：coding 模型被杀后，其 GPU 显存由驱动异步回收，
 // 期间启动需要大显存的 background 模型会反复 OOM 崩溃（每次崩溃+重启约 7-10 秒，
 // 循环可长达数分钟）。stopAll 之后、启动新模型之前，等显存回落到稳定值。
-package scheduler
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -19,21 +21,21 @@ var smiMemUsedFn = querySmiMemUsed
 
 // querySmiMemUsed 调 nvidia-smi 读取每卡已用显存。无 GPU 或命令失败时返回错误
 // （调用方据此跳过等待）。
-func querySmiMemUsed() ([]int, error) {
-	out, err := exec.Command("nvidia-smi", "--query-gpu=memory.used",
+func querySmiMemUsed(ctx context.Context) ([]int, error) {
+	out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=memory.used",
 		"--format=csv,noheader,nounits").Output()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query nvidia-smi: %w", err)
 	}
 	var used []int
-	for _, line := range strings.Split(string(out), "\n") {
+	for line := range strings.SplitSeq(string(out), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
 		v, err := strconv.Atoi(line)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("parse nvidia-smi output %q: %w", line, err)
 		}
 		used = append(used, v)
 	}
@@ -64,7 +66,7 @@ func (s *Scheduler) waitForGPURelease(ctx context.Context, baselineTotal int, ti
 			return
 		}
 		time.Sleep(pollEvery)
-		used, err := smiMemUsedFn()
+		used, err := smiMemUsedFn(ctx)
 		if err != nil {
 			// 无 GPU 环境：无需等待。
 			return
@@ -99,8 +101,8 @@ func (s *Scheduler) waitForGPURelease(ctx context.Context, baselineTotal int, ti
 }
 
 // gpuBaselineTotal 读取当前全部 GPU 已用显存之和（MiB）；无 GPU 时返回 0。
-func gpuBaselineTotal() int {
-	used, err := smiMemUsedFn()
+func gpuBaselineTotal(ctx context.Context) int {
+	used, err := smiMemUsedFn(ctx)
 	if err != nil {
 		return 0
 	}

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -30,28 +31,58 @@ func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var webPath string
-	if p == "/ui" || p == "/" {
-		webPath = "web/index.html"
-	} else if strings.HasPrefix(p, "/ui/") {
+	webPath, ok := webAssetPath(p)
+	if !ok {
+		httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid path"})
+		return
+	}
+	// 二次防线：解析后必须仍落在 web 目录内（防路径穿越）。
+	if err := assertInsideWebRoot(webPath); err != nil {
+		httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid path"})
+		return
+	}
+	http.ServeFile(w, r, webPath)
+}
+
+// webAssetPath 把 UI 路由映射到 web 目录下的文件路径；非法路径返回 ok=false。
+func webAssetPath(p string) (string, bool) {
+	switch {
+	case p == "/" || p == "/ui":
+		return "web/index.html", true
+	case p == "/favicon.svg" || p == "/favicon.ico":
+		return "web/favicon.svg", true
+	case strings.HasPrefix(p, "/ui/"):
 		clean := filepath.Clean(strings.TrimPrefix(p, "/ui"))
 		if strings.Contains(clean, "..") {
-			httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid path"})
-			return
+			return "", false
 		}
-		webPath = filepath.Join("web", clean)
-	} else if strings.HasPrefix(p, "/assets/") {
+		return filepath.Join("web", clean), true
+	case strings.HasPrefix(p, "/assets/"):
 		clean := filepath.Clean(p)
 		if strings.Contains(clean, "..") {
-			httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid path"})
-			return
+			return "", false
 		}
-		webPath = filepath.Join("web", clean)
-	} else if p == "/favicon.svg" || p == "/favicon.ico" {
-		webPath = "web/favicon.svg"
-	} else {
-		webPath = "web/index.html"
+		return filepath.Join("web", clean), true
+	default:
+		return "web/index.html", true
 	}
+}
 
-	http.ServeFile(w, r, webPath)
+// errWebAssetEscapesRoot 静态错误：解析后的资源路径逃出 web 目录。
+var errWebAssetEscapesRoot = errors.New("asset path escapes web root")
+
+// assertInsideWebRoot 校验解析后的文件路径仍落在 web 目录内（防路径穿越）。
+func assertInsideWebRoot(rel string) error {
+	root, err := filepath.Abs("web")
+	if err != nil {
+		return fmt.Errorf("resolve web root: %w", err)
+	}
+	abs, err := filepath.Abs(rel)
+	if err != nil {
+		return fmt.Errorf("resolve asset path: %w", err)
+	}
+	if abs != root && !strings.HasPrefix(abs, root+string(filepath.Separator)) {
+		return fmt.Errorf("%w: %q", errWebAssetEscapesRoot, rel)
+	}
+	return nil
 }

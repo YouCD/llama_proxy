@@ -1,9 +1,7 @@
-// Package config 定义 YAML 配置结构与运行时（legacy）配置。
-// 配置通过 viper 读取文件并解码（mapstructure 标签），解码后应用默认值，
-// 再用 go-playground/validator 做声明式校验，最后做跨字段/业务校验。
 package config
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -52,6 +50,10 @@ type SchedulingConfig struct {
 	// coding 进程，不拉 background 组），background 态则按 PID 接管保留成员。
 	// 留空时由 main 取配置文件同目录下的 scheduler.state.json。
 	StateFile string `mapstructure:"state_file"`
+	// ModelsFile 是外部模型条目包含文件列表（支持多个；单个字符串亦可，按逗号拆分）。
+	// 相对路径相对主配置文件所在目录解析。每个文件内容为「模型 ID → 进程条目」映射
+	// （与 scheduling 内联条目结构相同），按文件顺序并入 Models，模型 ID 重复即报错。
+	ModelsFile []string `mapstructure:"models_file"`
 }
 
 // ProcessConfig 描述一个本地模型进程的启动配置。
@@ -185,9 +187,28 @@ type SwitchConfig struct {
 	StartupTimeout time.Duration `mapstructure:"startup_timeout"`
 }
 
-// schedulingReservedKeys 是 scheduling 下的保留子 key（全局时序配置），
-// 不得用作模型 ID。
-var schedulingReservedKeys = map[string]bool{"lease": true, "switch": true}
+// schedulingReservedKeys 是 scheduling 下的保留子 key（全局时序配置与外部包含文件
+// 声明），不得用作模型 ID。state_file 同理：它是调度器状态文件路径，不是模型条目，
+// 若不保留会被当作模型条目解码而报错。
+var schedulingReservedKeys = map[string]bool{"lease": true, "switch": true, "models_file": true, "state_file": true}
+
+// 静态错误：动态上下文（模型 ID、gpu、当前值）经 %w 包装附加，错误身份稳定。
+var (
+	errSchedulingNotMap       = errors.New("scheduling: 必须是映射结构")
+	errReservedKeyAsModel     = errors.New("保留 key，不能用作模型 ID")
+	errEntryNotMap            = errors.New("必须是进程条目映射")
+	errMissingMode            = errors.New("必须指定 mode（coding 或 background）")
+	errInvalidMode            = errors.New("mode 仅支持 coding 或 background")
+	errMissingReadinessURL    = errors.New("配置了 command 时必须指定 readiness_url（就绪探测地址）")
+	errAutostartNotBackground = errors.New("autostart 仅支持 background 模式（coding 永远按需加载）")
+	errResidentNotBackground  = errors.New("resident 仅支持 background 模式")
+	errNoPoolNotBackground    = errors.New("no_pool 仅支持 background 模式")
+	errSleepTimeoutOnlyBk     = errors.New("sleep_timeout 仅支持 background 模式")
+	errSleepTimeoutNeedsNoP   = errors.New("配置 sleep_timeout 时必须同时设置 no_pool（池内成员会被轮询命中，闲置判定失真）")
+	errStartupGroupGPUSame    = errors.New("启动时并行加载会抢同一张卡")
+	errGPUSingleResident      = errors.New("一张卡只能容纳一个 resident 模型")
+	errGPUPinnedByResident    = errors.New("模型将永远无法加载")
+)
 
 // decodeSchedulingModels 将 scheduling 子 map 中除保留 key 外的所有 key 解码为模型条目
 // （key 即模型 ID）。注意 viper 会将所有 key 统一小写化，模型 ID 按小写形式生效。
@@ -200,13 +221,13 @@ func decodeSchedulingModels(vp *viper.Viper, sc *SchedulingConfig) error {
 	}
 	raw, ok := rawVal.(map[string]any)
 	if !ok {
-		return fmt.Errorf("scheduling: 必须是映射结构")
+		return errSchedulingNotMap
 	}
 	// 保留 key 形态检查：内容含进程条目字段（command/mode）说明模型误用了保留名。
 	for key := range schedulingReservedKeys {
 		if m, ok := raw[key].(map[string]any); ok {
 			if _, has := m["command"]; has {
-				return fmt.Errorf("scheduling.%s: 保留 key，不能用作模型 ID", key)
+				return fmt.Errorf("scheduling.%s: %w", key, errReservedKeyAsModel)
 			}
 		}
 	}
@@ -217,7 +238,7 @@ func decodeSchedulingModels(vp *viper.Viper, sc *SchedulingConfig) error {
 		}
 		m, ok := val.(map[string]any)
 		if !ok {
-			return fmt.Errorf("scheduling.%s: 必须是进程条目映射", key)
+			return fmt.Errorf("scheduling.%s: %w", key, errEntryNotMap)
 		}
 		var pc ProcessConfig
 		dec, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
@@ -255,36 +276,53 @@ func validateScheduling(sc *SchedulingConfig) error {
 		return nil
 	}
 	for id, e := range sc.Models {
-		where := "scheduling." + id
-		if strings.TrimSpace(e.Mode) == "" {
-			return fmt.Errorf("%s: 必须指定 mode（coding 或 background）", where)
-		}
-		if e.Mode != ModeCoding && e.Mode != ModeBackground {
-			return fmt.Errorf("%s: mode 仅支持 coding 或 background，当前为 %q", where, e.Mode)
-		}
-		if e.Command != "" && strings.TrimSpace(e.ReadinessURL) == "" {
-			return fmt.Errorf("%s: 配置了 command 时必须指定 readiness_url（就绪探测地址）", where)
-		}
-		if e.Autostart && e.Mode != ModeBackground {
-			return fmt.Errorf("%s: autostart 仅支持 background 模式（coding 永远按需加载）", where)
-		}
-		if e.Resident && e.Mode != ModeBackground {
-			return fmt.Errorf("%s: resident 仅支持 background 模式", where)
-		}
-		if e.NoPool && e.Mode != ModeBackground {
-			return fmt.Errorf("%s: no_pool 仅支持 background 模式", where)
-		}
-		if e.SleepTimeout > 0 {
-			if e.Mode != ModeBackground {
-				return fmt.Errorf("%s: sleep_timeout 仅支持 background 模式", where)
-			}
-			if !e.NoPool {
-				return fmt.Errorf("%s: 配置 sleep_timeout 时必须同时设置 no_pool（池内成员会被轮询命中，闲置判定失真）", where)
-			}
+		if err := validateSchedulingEntry("scheduling."+id, e); err != nil {
+			return err
 		}
 	}
-	// 启动集（autostart 成员）启动时并行加载：同 gpu 的两个成员会在同一时刻抢同一张卡，
-	// 配置时即拦截（非 resident 间的运行时互斥换入只发生在“启动 vs 按需”之间）。
+	if err := checkStartupGroupGPUs(sc); err != nil {
+		return err
+	}
+	return checkGPUResidentExclusivity(sc)
+}
+
+// validateSchedulingEntry 校验单个调度条目：mode 必填且合法；command 必须配
+// readiness_url；autostart/resident/no_pool/sleep_timeout 仅 background 可用，
+// sleep_timeout 必须与 no_pool 同时出现。
+func validateSchedulingEntry(where string, e ProcessConfig) error {
+	if strings.TrimSpace(e.Mode) == "" {
+		return fmt.Errorf("%s: %w", where, errMissingMode)
+	}
+	if e.Mode != ModeCoding && e.Mode != ModeBackground {
+		return fmt.Errorf("%s: %w，当前为 %q", where, errInvalidMode, e.Mode)
+	}
+	if e.Command != "" && strings.TrimSpace(e.ReadinessURL) == "" {
+		return fmt.Errorf("%s: %w", where, errMissingReadinessURL)
+	}
+	if e.Autostart && e.Mode != ModeBackground {
+		return fmt.Errorf("%s: %w", where, errAutostartNotBackground)
+	}
+	if e.Resident && e.Mode != ModeBackground {
+		return fmt.Errorf("%s: %w", where, errResidentNotBackground)
+	}
+	if e.NoPool && e.Mode != ModeBackground {
+		return fmt.Errorf("%s: %w", where, errNoPoolNotBackground)
+	}
+	if e.SleepTimeout > 0 {
+		if e.Mode != ModeBackground {
+			return fmt.Errorf("%s: %w", where, errSleepTimeoutOnlyBk)
+		}
+		if !e.NoPool {
+			return fmt.Errorf("%s: %w", where, errSleepTimeoutNeedsNoP)
+		}
+	}
+	return nil
+}
+
+// checkStartupGroupGPUs 校验启动集（autostart 成员）无同 gpu 冲突：启动集启动时
+// 并行加载，同 gpu 的两个成员会抢同一张卡，配置时即拦截（非 resident 间的运行时
+// 互斥换入只发生在“启动 vs 按需”之间）。
+func checkStartupGroupGPUs(sc *SchedulingConfig) error {
 	groupGPU := make(map[string]string) // gpu -> 启动集内占用者
 	for _, d := range sc.DefaultBackgroundGroup() {
 		e := sc.Models[d]
@@ -292,19 +330,27 @@ func validateScheduling(sc *SchedulingConfig) error {
 			continue
 		}
 		if prev, ok := groupGPU[e.GPU]; ok {
-			return fmt.Errorf("scheduling.%s: gpu %s 与启动集成员 %s 相同（启动时并行加载会抢同一张卡）", d, e.GPU, prev)
+			return fmt.Errorf("scheduling.%s: gpu %s 与启动集成员 %s 相同: %w", d, e.GPU, prev, errStartupGroupGPUSame)
 		}
 		groupGPU[e.GPU] = d
 	}
-	// gpu 独占仲裁（resident 的卡不可被任何其他模型声明）：resident 常驻在线、
-	// 永久占卡显存，同卡其他模型永远装不下，配置时即拦截而非运行时报 OOM。
+	return nil
+}
+
+// checkGPUResidentExclusivity 校验 gpu 独占仲裁：resident 的卡不可被任何其他模型
+// 声明（常驻在线、永久占卡显存，同卡其他模型永远装不下，配置时即拦截而非运行时
+// 报 OOM）；两张卡也不能各被不同 resident 占用。组外 background 条目合法：不随
+// 启动加载，收到其模型 ID 请求时按需拉起（scheduler.ensureOnDemandBackground），
+// 与组内成员并行运行；同 gpu 的非 resident 模型间由调度器运行时互斥换入
+// （acquireGPU）。
+func checkGPUResidentExclusivity(sc *SchedulingConfig) error {
 	gpuResident := make(map[string]string) // gpu -> 占用它的 resident 模型 ID
 	for id, e := range sc.Models {
 		if e.GPU == "" || !e.Resident {
 			continue
 		}
 		if prev, ok := gpuResident[e.GPU]; ok {
-			return fmt.Errorf("scheduling.%s: gpu %s 已被 resident 模型 %s 独占（一张卡只能容纳一个 resident 模型）", id, e.GPU, prev)
+			return fmt.Errorf("scheduling.%s: gpu %s 已被 resident 模型 %s 独占: %w", id, e.GPU, prev, errGPUSingleResident)
 		}
 		gpuResident[e.GPU] = id
 	}
@@ -313,11 +359,8 @@ func validateScheduling(sc *SchedulingConfig) error {
 			continue
 		}
 		if r, pinned := gpuResident[e.GPU]; pinned && r != id {
-			return fmt.Errorf("scheduling.%s: gpu %s 已被 resident 模型 %s 独占，模型 %s 将永远无法加载", id, e.GPU, r, id)
+			return fmt.Errorf("scheduling.%s: gpu %s 已被 resident 模型 %s 独占，模型 %s %w", id, e.GPU, r, id, errGPUPinnedByResident)
 		}
 	}
-	// 组外 background 条目合法：不随启动加载，收到其模型 ID 请求时按需拉起
-	//（scheduler.ensureOnDemandBackground），与组内成员并行运行；同 gpu 的非
-	// resident 模型间由调度器运行时互斥换入（acquireGPU）。
 	return nil
 }

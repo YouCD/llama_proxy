@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -9,64 +10,80 @@ import (
 	"llama_proxy/internal/config"
 )
 
-func (s *Server) selectBackend(w http.ResponseWriter, r *http.Request, ctx context.Context, reqModel string) (*backendCandidate, string, func(map[string]bool) *backendCandidate, error) {
+// 静态错误：动态上下文（模型 ID、规则名）经 %w 包装附加。
+var (
+	errRoutingPoolEmpty  = errors.New("routing rule matched but pool has no available backend")
+	errNoBackend         = errors.New("no backend selected: configure backends.list")
+	errUnknownModel      = errors.New("unknown model: use \"llama_proxy\" for load-balanced routing or one of the configured model ids (backend name or model)")
+	errModelReadyTimeout = errors.New("timed out waiting for model ready")
+	errModelNotReady     = errors.New("model not ready")
+)
+
+func (s *Server) selectBackend(_ http.ResponseWriter, r *http.Request, ctx context.Context, reqModel string) (*backendCandidate, string, func(map[string]bool) *backendCandidate, error) {
 	// 具体模型 ID：直连对应后端/本地进程（不使用 routing 规则）。
 	if reqModel != "" && reqModel != ProxyModelID {
-		cand, err := s.selectSpecificBackend(r, ctx, reqModel)
+		cand, err := s.selectSpecificBackend(ctx, reqModel)
 		if err != nil {
 			return nil, r.URL.RawQuery, nil, err
 		}
 		return cand, r.URL.RawQuery, noFailover, nil
 	}
 
-	var first *backendCandidate
-	var nextFn func(map[string]bool) *backendCandidate
-
-	if rule := s.matchRoutingRule(r); rule != nil {
-		// 命中路由规则：只从 pool 标签子池选点（含本地 background 节点）。
-		// 请求失败时自动转移到子池内下一个未尝试的后端。
-		if s.balancer != nil {
-			if b := s.balancer.SelectFromTag(rule.pool); b != nil {
-				first = candidateOf(b)
-				pool := rule.pool
-				nextFn = func(exclude map[string]bool) *backendCandidate {
-					if b := s.balancer.SelectFromTagExcluding(pool, exclude); b != nil {
-						return candidateOf(b)
-					}
-					return nil
-				}
-			}
-		}
-		if first == nil {
-			return nil, "", nil, fmt.Errorf("routing rule %q matched but pool %q has no available backend", rule.name, rule.pool)
-		}
-	} else if s.balancer != nil {
-		if b := s.balancer.Select(); b != nil {
-			first = candidateOf(b)
-			nextFn = s.nextBalancerCandidate
-		}
-	}
-
-	if first == nil {
-		return nil, "", nil, fmt.Errorf("no backend selected: configure backends.list")
+	first, nextFn, err := s.selectPooledBackend(r)
+	if err != nil {
+		return nil, "", nil, err
 	}
 
 	if err := config.ValidateBackendURL(first.url); err != nil {
 		return nil, "", nil, fmt.Errorf("invalid backend URL: %w", err)
 	}
-	if nextFn == nil {
-		nextFn = noFailover
-	}
 	return first, r.URL.RawQuery, nextFn, nil
+}
+
+// selectPooledBackend 从路由规则子池或全量池选取首个转发目标与故障转移函数：
+// 命中 routing 规则时只从 pool 标签子池选点（请求失败自动转移到子池内下一个未
+// 尝试的后端）；未命中时从全量池选点。无可用后端时返回错误。
+func (s *Server) selectPooledBackend(r *http.Request) (*backendCandidate, func(map[string]bool) *backendCandidate, error) {
+	if rule := s.matchRoutingRule(r); rule != nil {
+		return s.selectFromRoutingRule(rule)
+	}
+	if s.balancer != nil {
+		if b := s.balancer.Select(); b != nil {
+			return candidateOf(b), s.nextBalancerCandidate, nil
+		}
+	}
+	if s.balancer == nil {
+		return nil, nil, errNoBackend
+	}
+	return nil, nil, errNoBackend
+}
+
+// selectFromRoutingRule 从命中路由规则的 pool 标签子池选点：请求失败时自动转移到
+// 子池内下一个未尝试的后端；子池无可用后端时返回错误。
+func (s *Server) selectFromRoutingRule(rule *routeRule) (*backendCandidate, func(map[string]bool) *backendCandidate, error) {
+	if s.balancer != nil {
+		if b := s.balancer.SelectFromTag(rule.pool); b != nil {
+			pool := rule.pool
+			nextFn := func(exclude map[string]bool) *backendCandidate {
+				if b := s.balancer.SelectFromTagExcluding(pool, exclude); b != nil {
+					return candidateOf(b)
+				}
+				return nil
+			}
+			return candidateOf(b), nextFn, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("%w: rule %q pool %q", errRoutingPoolEmpty, rule.name, rule.pool)
 }
 
 // selectSpecificBackend 按具体模型 ID 直连部署该模型的目标：
 //  1. 本地调度进程（scheduling 模型条目，请求该模型 ID 时启动/切换并等待就绪，
 //     coding 模式同时续期开发租约；background 条目在 coding 租约仍活跃时进程被
 //     占用，返回 503）；
-//  2. 代理池内声明该模型的后端（backends.list 与就绪的本地节点，
-//     经 GetBackendByModel 反查，模型 ID 唯一性由启动时校验保证）。
-func (s *Server) selectSpecificBackend(r *http.Request, ctx context.Context, reqModel string) (*backendCandidate, error) {
+//  2. 代理池内 name 等于该模型 ID 的后端（name 是客户端模型 ID，唯一）：
+//     转发时 model 字段自动改写为该后端声明的上游模型 ID，API key 自动注入；
+//  3. 兼容路径：代理池内 model 字段等于该模型 ID 的后端（旧配置以 model 作为模型 ID）。
+func (s *Server) selectSpecificBackend(ctx context.Context, reqModel string) (*backendCandidate, error) {
 	sc := s.schedulingConfig()
 	if sc != nil && s.scheduler != nil {
 		if entry := sc.Entry(reqModel); entry != nil {
@@ -74,11 +91,14 @@ func (s *Server) selectSpecificBackend(r *http.Request, ctx context.Context, req
 		}
 	}
 	if s.balancer != nil {
+		if b := s.balancer.GetBackendByName(reqModel); b != nil {
+			return candidateOf(b), nil
+		}
 		if b := s.balancer.GetBackendByModel(reqModel); b != nil {
 			return candidateOf(b), nil
 		}
 	}
-	return nil, fmt.Errorf("unknown model %q: use %q for load-balanced routing or one of the configured model ids", reqModel, ProxyModelID)
+	return nil, fmt.Errorf("%w: %q", errUnknownModel, reqModel)
 }
 
 // selectScheduledModel 把请求路由到指定模型的本地调度进程：未就绪则触发切换并等待；
@@ -101,16 +121,16 @@ func (s *Server) selectScheduledModel(ctx context.Context, modelID string, entry
 	}
 	ready, rerr := s.scheduler.EnsureModel(ctx, modelID)
 	if rerr != nil {
-		return nil, rerr
+		return nil, fmt.Errorf("ensure model %s: %w", modelID, rerr)
 	}
 	select {
 	case <-ready:
 	case <-ctx.Done():
-		return nil, fmt.Errorf("timed out waiting for model %s ready", modelID)
+		return nil, fmt.Errorf("%w: %s", errModelReadyTimeout, modelID)
 	}
 	base := s.scheduler.BaseURLFor(modelID)
 	if base == "" {
-		return nil, fmt.Errorf("model %s not ready", modelID)
+		return nil, fmt.Errorf("%w: %s", errModelNotReady, modelID)
 	}
 	if entry.Mode == config.ModeCoding {
 		s.scheduler.TouchCoding()

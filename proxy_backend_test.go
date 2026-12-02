@@ -112,3 +112,44 @@ func TestSelectBackendBalancerReturnsConfig(t *testing.T) {
 		t.Fatalf("deepseek config wrong: %+v", found["deepseek"])
 	}
 }
+
+// TestSelectBackendByName 验证客户端模型 ID 走后端 name 反查（name 唯一），
+// 以及 model 字段的兼容路径仍然可用。
+func TestSelectBackendByName(t *testing.T) {
+	backends := []config.BackendConfig{
+		{Name: "ms-a", URL: "http://a.example:8080", Weight: 1, Model: "deepseek-ai/V4", APIKey: "key-a"},
+		{Name: "ms-b", URL: "http://b.example:8080", Weight: 1, Model: "deepseek-ai/V4", APIKey: "key-b"},
+	}
+	svc := &Server{
+		cfg:      config.Config{},
+		balancer: balancer.New(backends, "rr"),
+	}
+
+	// name 直连：两个后端声明同一 model，name 各自唯一，路由无歧义。
+	for _, name := range []string{"ms-a", "ms-b"} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/chat/completions", nil)
+		cand, _, _, err := svc.selectBackend(nil, req, context.Background(), name)
+		if err != nil {
+			t.Fatalf("selectBackend(%q): %v", name, err)
+		}
+		if cand.cfg == nil || cand.cfg.Name != name {
+			t.Fatalf("selectBackend(%q) = %+v, want that backend", name, cand.cfg)
+		}
+	}
+
+	// 兼容路径：model 字段值仍可路由（此处两个后端同 model，last-wins 落到 ms-b）。
+	req := httptest.NewRequest(http.MethodGet, "/v1/chat/completions", nil)
+	cand, _, _, err := svc.selectBackend(nil, req, context.Background(), "deepseek-ai/V4")
+	if err != nil {
+		t.Fatalf("selectBackend(model): %v", err)
+	}
+	if cand.cfg == nil || cand.cfg.Name != "ms-b" {
+		t.Fatalf("selectBackend(model) = %+v, want ms-b (compat last-wins)", cand.cfg)
+	}
+
+	// 未知模型 ID。
+	req = httptest.NewRequest(http.MethodGet, "/v1/chat/completions", nil)
+	if _, _, _, err := svc.selectBackend(nil, req, context.Background(), "nope"); err == nil {
+		t.Fatal("expected error for unknown model id")
+	}
+}

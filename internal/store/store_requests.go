@@ -1,4 +1,3 @@
-// Package store 封装请求持久化、原始报文存储与统计查询。
 package store
 
 import (
@@ -16,6 +15,9 @@ import (
 
 	"gorm.io/gorm"
 )
+
+// errPathOutsideDataDir 拒绝删除 dataDir 之外的路径（防遍历逃逸）。
+var errPathOutsideDataDir = errors.New("refusing to delete path outside data dir")
 
 func (st *Store) RepairStuckRequests() error {
 	dataDir := st.dataDir
@@ -93,7 +95,7 @@ func (st *Store) RepairStuckRequests() error {
 }
 
 func (st *Store) InsertRequest(rec model.RequestRecord) error {
-	return db.RetryWrite(func() error {
+	err := db.RetryWrite(func() error {
 		return st.db.Exec(
 			`INSERT INTO requests (
 			id, created_at, method, path, query, client_ip, backend_url, model,
@@ -104,10 +106,14 @@ func (st *Store) InsertRequest(rec model.RequestRecord) error {
 			rec.RequestBytes, rec.RequestRawPath, rec.UserAgent,
 		).Error
 	})
+	if err != nil {
+		return fmt.Errorf("insert request %s: %w", rec.ID, err)
+	}
+	return nil
 }
 
 func (st *Store) FinishRequest(id string, rec model.RequestRecord) error {
-	return db.RetryWrite(func() error {
+	err := db.RetryWrite(func() error {
 		return st.db.Exec(
 			`UPDATE requests SET
 			model = ?,
@@ -132,6 +138,10 @@ func (st *Store) FinishRequest(id string, rec model.RequestRecord) error {
 			rec.ChunksCount, rec.ResponseRawPath, id,
 		).Error
 	})
+	if err != nil {
+		return fmt.Errorf("finish request %s: %w", id, err)
+	}
+	return nil
 }
 
 func (st *Store) GetRequests(limit int, offset int, f model.RequestFilter) ([]model.RequestRecord, error) {
@@ -205,10 +215,10 @@ func (st *Store) DeleteRequestByID(id string) error {
 		fullPath := filepath.Clean(filepath.Join(st.dataDir, rel))
 		relCheck, relErr := filepath.Rel(st.dataDir, fullPath)
 		if relErr != nil || strings.HasPrefix(relCheck, "..") {
-			return fmt.Errorf("refusing to delete path outside data dir")
+			return errPathOutsideDataDir
 		}
 		if err := os.Remove(fullPath); err != nil && !os.IsNotExist(err) {
-			return err
+			return fmt.Errorf("delete raw payload %s: %w", fullPath, err)
 		}
 	}
 	var affected int64
@@ -218,7 +228,7 @@ func (st *Store) DeleteRequestByID(id string) error {
 		return res.Error
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("delete request %s: %w", id, err)
 	}
 	if affected == 0 {
 		return sql.ErrNoRows

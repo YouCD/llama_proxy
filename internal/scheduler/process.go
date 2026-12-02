@@ -1,10 +1,12 @@
+package scheduler
+
 // process.go 进程生命周期：进程启动日志（openProcessLog）、切换前的优雅排空
 // （drain）、整组停止（stopAll）、僵尸进程回收（reap）、就绪等待（waitReady）
 // 与就绪探测（probeReady）。
-package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -18,17 +20,31 @@ import (
 	"github.com/youcd/toolkit/log"
 )
 
-// openProcessLog 以追加模式打开进程日志文件；logFile 为空时返回 (nil, nil)。
+// errNoProcessLog 表示未配置进程日志文件（openProcessLog 返回 (nil, errNoProcessLog)，
+// 调用方按“无日志”处理而非报错）。
+var errNoProcessLog = errors.New("no process log configured")
+
+// 静态错误：waitReady 的就绪等待失败。
+var (
+	errReadinessURLEmpty = errors.New("readiness_url is empty")
+	errExitedBeforeReady = errors.New("process exited before ready")
+)
+
+// openProcessLog 以追加模式打开进程日志文件；logFile 为空时返回 (nil, errNoProcessLog)。
 func openProcessLog(logFile string) (*os.File, error) {
 	if logFile == "" {
-		return nil, nil
+		return nil, errNoProcessLog
 	}
 	if dir := filepath.Dir(logFile); dir != "." && dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("create process log dir: %w", err)
 		}
 	}
-	return os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("open process log: %w", err)
+	}
+	return f, nil
 }
 
 // drain 等待在途请求排空，受 drain_timeout 限制。
@@ -147,7 +163,7 @@ func (s *Scheduler) stopSlotProcess(sl *procSlot, deadline time.Time) {
 // 真正退出（清空槽位的 cmd 与 serverPID），使探活循环（reconcile）能识别退出
 // 并按成员级策略处理（background 成员重启，coding 进程留给下次请求重新加载）。
 // 正常切换时 stopAll 已清空 procs，不会误触。
-func (s *Scheduler) reap(id string, cmd *exec.Cmd) {
+func (s *Scheduler) reap(ctx context.Context, id string, cmd *exec.Cmd) {
 	_ = cmd.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -159,7 +175,7 @@ func (s *Scheduler) reap(id string, cmd *exec.Cmd) {
 	if sl.port > 0 {
 		if pid, err := resolveServerPID(sl.port); err == nil {
 			sl.serverPID = pid
-			log.WithCtx(context.Background()).Infof("[scheduler] %s wrapper exited, adopted detached server pid=%d", id, pid)
+			log.WithCtx(ctx).Infof("[scheduler] %s wrapper exited, adopted detached server pid=%d", id, pid)
 			return
 		}
 	}
@@ -174,11 +190,14 @@ func (s *Scheduler) reap(id string, cmd *exec.Cmd) {
 	nxt := s.recordStartupFailLocked(id)
 	n := s.failCount[id]
 	if wasReady {
-		log.WithCtx(context.Background()).Warnf("[scheduler] %s process crashed after ready (fail #%d)", id, n)
-	} else if nxt.IsZero() {
-		log.WithCtx(context.Background()).Warnf("[scheduler] %s process exited before ready (fail #%d)", id, n)
+		log.WithCtx(ctx).Warnf("[scheduler] %s process crashed after ready (fail #%d)", id, n)
 	} else {
-		log.WithCtx(context.Background()).Warnf("[scheduler] %s process exited before ready (fail #%d, retrying after %s)", id, n, nxt.Format(time.RFC3339))
+		switch {
+		case nxt.IsZero():
+			log.WithCtx(ctx).Warnf("[scheduler] %s process exited before ready (fail #%d)", id, n)
+		default:
+			log.WithCtx(ctx).Warnf("[scheduler] %s process exited before ready (fail #%d, retrying after %s)", id, n, nxt.Format(time.RFC3339))
+		}
 	}
 }
 
@@ -206,7 +225,7 @@ func (s *Scheduler) sleepMember(ctx context.Context, id string) {
 // reconcile 不自动拉起，组切换不打扰，仅由直接请求唤醒）。先置 sleeping 再杀
 // 进程，使 reap 在包装脚本退出时能识别为休眠而非崩溃。调用方须持有 switchMu，
 // 槽位须存在且进程存活。
-func (s *Scheduler) suspendSlot(ctx context.Context, id string, sl *procSlot) {
+func (s *Scheduler) suspendSlot(_ context.Context, id string, sl *procSlot) {
 	s.mu.Lock()
 	sl.sleeping = true
 	// 立即可观测为未就绪：唤醒前的请求拿到 "not ready"，而非转发到垂死进程。
@@ -241,7 +260,7 @@ func (s *Scheduler) suspendSlot(ctx context.Context, id string, sl *procSlot) {
 // 占着 switchMu——否则后续每一次模型切换都要先等上一次失败模型的空等结束。
 func (s *Scheduler) waitReady(ctx context.Context, id, baseURL, apiKey string, timeout time.Duration, watchProc bool) error {
 	if baseURL == "" {
-		return fmt.Errorf("readiness_url is empty")
+		return errReadinessURLEmpty
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -252,11 +271,11 @@ func (s *Scheduler) waitReady(ctx context.Context, id, baseURL, apiKey string, t
 			return nil
 		}
 		if watchProc && s.slotDead(id) {
-			return fmt.Errorf("process exited before ready")
+			return errExitedBeforeReady
 		}
 		select {
 		case <-probeCtx.Done():
-			return probeCtx.Err()
+			return fmt.Errorf("wait ready %s: %w", id, probeCtx.Err())
 		case <-ticker.C:
 		}
 	}

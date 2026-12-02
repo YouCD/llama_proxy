@@ -15,7 +15,7 @@ import (
 func noGPUProbe(t *testing.T) {
 	t.Helper()
 	orig := smiMemUsedFn
-	smiMemUsedFn = func() ([]int, error) { return nil, syscall.ENOENT }
+	smiMemUsedFn = func(context.Context) ([]int, error) { return nil, syscall.ENOENT }
 	t.Cleanup(func() { smiMemUsedFn = orig })
 }
 

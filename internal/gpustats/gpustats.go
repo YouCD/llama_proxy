@@ -7,6 +7,7 @@ package gpustats
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -43,7 +44,7 @@ type Poller struct {
 	interval  atomic.Int64 // 纳秒，支持热更新
 	latest    atomic.Pointer[Snapshot]
 	onTick    func(*Snapshot)
-	execFn    func() ([]byte, error) // 抽成变量便于测试替换
+	execFn    func(context.Context) ([]byte, error) // 抽成变量便于测试替换
 	lastSig   string
 	errLogged bool
 }
@@ -88,20 +89,20 @@ func (p *Poller) Latest() *Snapshot { return p.latest.Load() }
 // Start 启动后台轮询循环。
 func (p *Poller) Start(ctx context.Context) {
 	go func() {
-		p.tick()
+		p.tick(ctx)
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(time.Duration(p.interval.Load())):
 			}
-			p.tick()
+			p.tick(ctx)
 		}
 	}()
 }
 
-func (p *Poller) tick() {
-	snap := query(p.execFn)
+func (p *Poller) tick(ctx context.Context) {
+	snap := query(ctx, p.execFn)
 	if d := p.interval.Load(); d > 0 {
 		snap.SampleIntervalSec = int(d / int64(time.Second))
 	}
@@ -122,10 +123,14 @@ func (p *Poller) tick() {
 }
 
 // runSMI 调 nvidia-smi 读取每卡性能数据。
-func runSMI() ([]byte, error) {
-	return exec.Command("nvidia-smi",
+func runSMI(ctx context.Context) ([]byte, error) {
+	out, err := exec.CommandContext(ctx, "nvidia-smi",
 		"--query-gpu=index,name,utilization.gpu,memory.used,memory.total,fan.speed,temperature.gpu,power.draw",
 		"--format=csv,noheader,nounits").Output()
+	if err != nil {
+		return nil, fmt.Errorf("run nvidia-smi: %w", err)
+	}
+	return out, nil
 }
 
 // Signature 返回快照的轻量签名（用于变化检测）。
@@ -150,14 +155,14 @@ func (s *Snapshot) Signature() string {
 }
 
 // query 执行一次 nvidia-smi 并解析 CSV 为快照。命令失败返回 Available=false 的快照。
-func query(run func() ([]byte, error)) *Snapshot {
+func query(ctx context.Context, run func(context.Context) ([]byte, error)) *Snapshot {
 	now := time.Now().UTC().Format(time.RFC3339)
-	out, err := run()
+	out, err := run(ctx)
 	if err != nil {
 		return &Snapshot{Available: false, Time: now, Gpus: []GPU{}, Error: err.Error()}
 	}
 	gpus := make([]GPU, 0)
-	for _, line := range strings.Split(string(out), "\n") {
+	for line := range strings.SplitSeq(string(out), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue

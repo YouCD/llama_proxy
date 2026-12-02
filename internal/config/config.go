@@ -4,9 +4,11 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -38,6 +40,15 @@ type YAMLConfig struct {
 	Proxy      ProxyConfig       `mapstructure:"proxy"`
 	Routing    *RoutingConfig    `mapstructure:"routing"`
 	Scheduling *SchedulingConfig `mapstructure:"scheduling"`
+	// externalFiles 登记外部包含文件（backends.list_file / scheduling.models_file）
+	// 解析后的绝对路径，供配置监视器监视这些文件以热加载。
+	externalFiles []string `mapstructure:"-"`
+}
+
+// ExternalFiles 返回本配置引用的外部包含文件绝对路径（backends.list_file /
+// scheduling.models_file），供配置监视器一并监视、变更时触发全量重载。
+func (c *YAMLConfig) ExternalFiles() []string {
+	return append([]string(nil), c.externalFiles...)
 }
 
 type ServerConfig struct {
@@ -71,15 +82,26 @@ type PostgreSQLConfig struct {
 type BackendsConfig struct {
 	List     []BackendConfig `mapstructure:"list" validate:"dive"`
 	Strategy string          `mapstructure:"strategy" validate:"required,oneof=wrr swrr rr random"`
+	// ListFile 是外部后端包含文件列表（支持多个；单个字符串亦可，按逗号拆分）。
+	// 相对路径相对主配置文件所在目录解析。每个文件内容为后端条目列表（与 list
+	// 项结构相同），按文件顺序合并进 List（内联 list 在前），后端 name 重复即报错。
+	ListFile []string `mapstructure:"list_file"`
 }
 
 type BackendConfig struct {
-	Name   string `mapstructure:"name" validate:"required"`
+	// Name 是后端唯一标识，同时也是客户端模型 ID：请求体 model 填该 name 时直连此
+	// 后端（与 scheduling 条目 key 互不重复，且不得为 llm_proxy）。
+	Name string `mapstructure:"name" validate:"required"`
+	// URL 是该后端的接入地址；未设置时继承上一条目的 URL（顺序前向填充，第一条
+	// 必须显式设置）。
 	URL    string `mapstructure:"url" validate:"required,backend_url"`
 	Weight int    `mapstructure:"weight" validate:"gte=1"`
-	// Model 是该后端实际部署的模型 ID，转发时自动重写请求体的 model 字段。
+	// Model 是该后端在供应商侧部署的模型 ID：转发时自动重写请求体的 model 字段。
+	// 纯上游细节，多个后端可声明同一 model（如同供应商不同 API key），不校验唯一；
+	// 未配置时请求体的 model 原样透传。
 	Model string `mapstructure:"model"`
-	// APIKey 是该后端自身的 API Key，转发时自动注入 Authorization: Bearer <key>。
+	// APIKey 是该后端自身的 API Key，转发时自动注入 Authorization: Bearer <key>；
+	// 未设置时继承上一条目的 API Key（顺序前向填充）。
 	APIKey string `mapstructure:"api_key"`
 	// Tags 是该后端加入的路由标签池列表；routing 规则按 pool 标签选择后端。
 	// 加入 "tool_call" 标签即表示该后端支持工具调用，可供 routing 规则 pool: "tool_call" 选用。
@@ -131,7 +153,7 @@ func init() {
 func Load(path string) (*YAMLConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read config file %s: %w", path, err)
 	}
 
 	vp := viper.New()
@@ -161,6 +183,10 @@ func Load(path string) (*YAMLConfig, error) {
 		return nil, err
 	}
 
+	// 顺序继承：内联列表条目未显式设置的 url/api_key 继承上一条的有效值
+	// （包含文件在 loadBackendIncludes 内各自独立前向填充，不跨文件继承）。
+	inheritBackendFields(cfg.Backends.List)
+
 	// viper 会把所有 key 统一小写，routing 规则的 header 头名被一并小写化；
 	// 头名匹配本就忽略大小写，这里恢复为规范化形式（如 "User-Agent"）便于展示。
 	if cfg.Routing != nil {
@@ -180,6 +206,12 @@ func Load(path string) (*YAMLConfig, error) {
 		if err := decodeSchedulingModels(vp, cfg.Scheduling); err != nil {
 			return nil, err
 		}
+	}
+
+	// 外部包含文件（backends.list_file / scheduling.models_file）在主解码之后、
+	// 默认值填充与校验之前合并：外部条目与内联条目走相同的默认值与全量校验。
+	if err := loadIncludes(cfg, filepath.Dir(path)); err != nil {
+		return nil, err
 	}
 
 	setConfigDefaults(cfg)
@@ -207,7 +239,34 @@ func Load(path string) (*YAMLConfig, error) {
 	return cfg, nil
 }
 
+// inheritBackendFields 按列表顺序前向填充 url 与 api_key：条目未显式设置的字段继承
+// 上一条目的有效值（第一条无来源，url 仍缺省时由必填校验拒绝）。name/model 是身份、
+// weight/tags 是行为，不参与继承（避免新后端意外进路由池或沿用错误的权重）。
+func inheritBackendFields(list []BackendConfig) {
+	lastURL, lastKey := "", ""
+	for i := range list {
+		if list[i].URL == "" {
+			list[i].URL = lastURL
+		} else {
+			lastURL = list[i].URL
+		}
+		if list[i].APIKey == "" {
+			list[i].APIKey = lastKey
+		} else {
+			lastKey = list[i].APIKey
+		}
+	}
+}
+
 func setConfigDefaults(cfg *YAMLConfig) {
+	setDefaultServerDB(cfg)
+	setDefaultProxy(cfg)
+	setDefaultBackends(cfg)
+	setDefaultScheduling(cfg)
+}
+
+// setDefaultServerDB 填充 server 与 database 段的默认值。
+func setDefaultServerDB(cfg *YAMLConfig) {
 	if cfg.Server.ListenAddr == "" {
 		cfg.Server.ListenAddr = ":9091"
 	}
@@ -229,6 +288,10 @@ func setConfigDefaults(cfg *YAMLConfig) {
 	if cfg.Database.PostgreSQL.ConnMaxLifetime == 0 {
 		cfg.Database.PostgreSQL.ConnMaxLifetime = 300
 	}
+}
+
+// setDefaultProxy 填充 backends 与 proxy 段的默认值。
+func setDefaultProxy(cfg *YAMLConfig) {
 	if cfg.Backends.Strategy == "" {
 		cfg.Backends.Strategy = "wrr"
 	}
@@ -258,32 +321,39 @@ func setConfigDefaults(cfg *YAMLConfig) {
 	if len(cfg.Proxy.RecordPaths) == 0 {
 		cfg.Proxy.RecordPaths = []string{"/v1/chat/completions", "/v1/completions", "/v1/embeddings"}
 	}
+}
 
+// setDefaultBackends 填充后端列表默认值（weight 缺省 1）。
+func setDefaultBackends(cfg *YAMLConfig) {
 	for i := range cfg.Backends.List {
 		if cfg.Backends.List[i].Weight == 0 {
 			cfg.Backends.List[i].Weight = 1
 		}
 	}
+}
 
-	if cfg.Scheduling != nil {
-		for id, e := range cfg.Scheduling.Models {
-			if e.Weight == 0 {
-				e.Weight = 1
-				cfg.Scheduling.Models[id] = e
-			}
+// setDefaultScheduling 填充 scheduling 段默认值（模型 weight 与租约/切换超时）。
+func setDefaultScheduling(cfg *YAMLConfig) {
+	if cfg.Scheduling == nil {
+		return
+	}
+	for id, e := range cfg.Scheduling.Models {
+		if e.Weight == 0 {
+			e.Weight = 1
+			cfg.Scheduling.Models[id] = e
 		}
-		if cfg.Scheduling.Lease.CodingIdleTimeout == 0 {
-			cfg.Scheduling.Lease.CodingIdleTimeout = 30 * time.Minute
-		}
-		if cfg.Scheduling.Switch.DrainTimeout == 0 {
-			cfg.Scheduling.Switch.DrainTimeout = 10 * time.Second
-		}
-		if cfg.Scheduling.Switch.KillTimeout == 0 {
-			cfg.Scheduling.Switch.KillTimeout = 10 * time.Second
-		}
-		if cfg.Scheduling.Switch.StartupTimeout == 0 {
-			cfg.Scheduling.Switch.StartupTimeout = 120 * time.Second
-		}
+	}
+	if cfg.Scheduling.Lease.CodingIdleTimeout == 0 {
+		cfg.Scheduling.Lease.CodingIdleTimeout = 30 * time.Minute
+	}
+	if cfg.Scheduling.Switch.DrainTimeout == 0 {
+		cfg.Scheduling.Switch.DrainTimeout = 10 * time.Second
+	}
+	if cfg.Scheduling.Switch.KillTimeout == 0 {
+		cfg.Scheduling.Switch.KillTimeout = 10 * time.Second
+	}
+	if cfg.Scheduling.Switch.StartupTimeout == 0 {
+		cfg.Scheduling.Switch.StartupTimeout = 120 * time.Second
 	}
 }
 
@@ -315,12 +385,17 @@ func (c *YAMLConfig) HasWeightedBackends() bool {
 }
 
 // ValidateBackendURL 校验后端 URL 格式。
+var (
+	errBackendURLEmpty  = errors.New("backend URL is empty")
+	errBackendURLScheme = errors.New("backend URL must start with http:// or https://")
+)
+
 func ValidateBackendURL(raw string) error {
 	if strings.TrimSpace(raw) == "" {
-		return fmt.Errorf("backend URL is empty")
+		return errBackendURLEmpty
 	}
 	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
-		return fmt.Errorf("backend URL must start with http:// or https://")
+		return errBackendURLScheme
 	}
 	return nil
 }

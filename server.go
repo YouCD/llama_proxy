@@ -86,7 +86,7 @@ func (s *Server) applyConfig(cfg config.Config, yamlCfg *config.YAMLConfig, stat
 // 以便一个请求从接收到结束的所有日志能按 request_id 串联。
 func (s *Server) newInflightCtx(parent context.Context, requestID string) context.Context {
 	// 键必须保持字符串 "request_id"：toolkit/log.WithCtx 按该字符串键提取 request_id。
-	return context.WithValue(parent, "request_id", requestID) //nolint:staticcheck // SA1029：跨包契约，勿改类型键
+	return context.WithValue(parent, "request_id", requestID)
 }
 
 // newProxyCtx 返回在途代理请求的可取消上下文（带 request_id），供日志串联。

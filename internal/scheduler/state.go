@@ -1,3 +1,5 @@
+package scheduler
+
 // state.go 重启状态持久化与恢复：keepOnShutdown 退出时把当前模式（coding/
 // background）、租约锚点与每个槽位进程的真实 PID 写入状态文件；下次启动按状态
 // 恢复——重启前是什么样，重启后还是什么样：
@@ -6,13 +8,13 @@
 //   - background 态退出：保留的 background 成员按严格清单（PID 校验）接管，
 //     休眠成员重建为休眠槽位（组切换不打扰）；端口上的陌生服务（手动拉起的
 //     同名服务等）一律按残留清理后重新加载。
-package scheduler
 
 import (
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"llama_proxy/internal/config"
@@ -45,7 +47,7 @@ type persistedState struct {
 	CodingModel string `json:"coding_model,omitempty"`
 	// LastCodingAt 是最后一次 coding 流量时刻（租约锚点）：原样恢复，使
 	// "重启前租约将到期"的语义跨重启保持——到期即按原逻辑切回 background。
-	LastCodingAt time.Time `json:"last_coding_at,omitempty"`
+	LastCodingAt time.Time `json:"last_coding_at"`
 	// Slots 按条目 key 记录全部在槽位中的模型进程（含休眠槽位）。
 	Slots map[string]persistedSlot `json:"slots,omitempty"`
 }
@@ -321,10 +323,5 @@ func servedModelMatches(body []byte, want string) bool {
 	if !parsed {
 		return true
 	}
-	for _, m := range ids {
-		if m == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(ids, want)
 }

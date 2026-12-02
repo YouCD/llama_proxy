@@ -20,7 +20,9 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 	w.WriteHeader(status)
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
+	if err := enc.Encode(v); err != nil {
+		// 客户端已断开（部分写入），无恢复手段，静默丢弃。
+	}
 }
 
 func CopyRequestHeaders(dst http.Header, src http.Header) {
@@ -63,15 +65,15 @@ var ErrTooLarge = errors.New("body exceeds max size")
 
 func ReadWithLimit(rc io.ReadCloser, maxBytes int64) ([]byte, error) {
 	defer func() { _ = rc.Close() }()
-	if maxBytes <= 0 {
-		return io.ReadAll(rc)
+	var src io.Reader = rc
+	if maxBytes > 0 {
+		src = io.LimitReader(rc, maxBytes+1)
 	}
-	limited := io.LimitReader(rc, maxBytes+1)
-	b, err := io.ReadAll(limited)
+	b, err := io.ReadAll(src)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read body: %w", err)
 	}
-	if int64(len(b)) > maxBytes {
+	if maxBytes > 0 && int64(len(b)) > maxBytes {
 		return nil, ErrTooLarge
 	}
 	return b, nil

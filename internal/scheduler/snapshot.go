@@ -1,6 +1,7 @@
+package scheduler
+
 // snapshot.go 监控面板只读快照：ModelStatus/Snapshot 描述每个模型的运行状态
 // （running/ready/pid）、常驻组归属与 coding 态标记。
-package scheduler
 
 import (
 	"sort"

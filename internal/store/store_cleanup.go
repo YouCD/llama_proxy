@@ -1,4 +1,3 @@
-// Package store 封装请求持久化、原始报文存储与统计查询。
 package store
 
 import (

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -260,3 +261,58 @@ func TestHandleProxyFailoverExhausted(t *testing.T) {
 
 // TestGoClawFailoverStaysInToolCallPool 验证命中 tool_call 规则后故障转移只在
 // tool_call 子池内转移，不会落到普通后端。
+
+// TestHandleProxyRouteByNameRewritesModel 验证客户端模型 ID = 后端 name 的完整链路：
+// 按 name 直连该后端，转发时 model 改写为后端声明的上游模型 ID，API key 自动注入。
+// 两个后端声明同一上游模型（同供应商不同 API key），name 各自唯一。
+func TestHandleProxyRouteByNameRewritesModel(t *testing.T) {
+	var gotModel, gotKey string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.Unmarshal(body, &req)
+		gotModel = req.Model
+		gotKey = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"model":"upstream","content":"ok"}`)
+	}))
+	defer upstream.Close()
+
+	svc, _, cleanup := newTestServer(t, upstream.URL)
+	defer cleanup()
+	svc.balancer = balancer.New([]config.BackendConfig{
+		{Name: "ms-a", URL: upstream.URL, Weight: 1, Model: "deepseek-ai/V4", APIKey: "key-a"},
+		{Name: "ms-b", URL: upstream.URL, Weight: 1, Model: "deepseek-ai/V4", APIKey: "key-b"},
+	}, "rr")
+
+	proxy := httptest.NewServer(svc)
+	defer proxy.Close()
+
+	for _, name := range []string{"ms-a", "ms-b"} {
+		body := `{"model":"` + name + `","prompt":"hi"}`
+		req, err := http.NewRequest(http.MethodPost, proxy.URL+"/v1/completions", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("proxy do: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			t.Fatalf("status=%d body=%s, want 200 for model=%s", resp.StatusCode, b, name)
+		}
+		_ = resp.Body.Close()
+		if gotModel != "deepseek-ai/V4" {
+			t.Fatalf("upstream model=%q, want rewritten %q (client sent %s)", gotModel, "deepseek-ai/V4", name)
+		}
+		wantKey := "Bearer key-" + string(name[3])
+		if gotKey != wantKey {
+			t.Fatalf("upstream Authorization=%q, want %q", gotKey, wantKey)
+		}
+	}
+}

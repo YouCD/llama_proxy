@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -27,9 +28,7 @@ import (
 // pushSchedEvent 记录并广播一次调度相关事件（coding 请求、进程切换等）。
 func (s *Server) pushSchedEvent(kind string, extra map[string]any) {
 	ev := map[string]any{"kind": "scheduler_" + kind, "time": time.Now().UTC()}
-	for k, v := range extra {
-		ev[k] = v
-	}
+	maps.Copy(ev, extra)
 	s.schedMu.Lock()
 	s.schedEvents = append(s.schedEvents, ev)
 	if len(s.schedEvents) > 200 {

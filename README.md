@@ -34,7 +34,7 @@ English UI：
 - 记录每个请求的原始请求体 / 响应体（按日期 gzip 存储）
 - 指标：活跃连接、TTFT、总耗时、prompt/completion Token 数、Token 吞吐（prompt/s、generation/s）、缓存命中率、请求/响应大小、错误
 - 多后端加权负载均衡（wrr / swrr / wr / rr / random，基于 [fufuok/balancer](https://github.com/fufuok/balancer)）
-- 按请求模型 ID 路由：`llm_prox` 轮询模型列表；具体模型 ID 直连部署该模型的后端/本地进程（启动时校验模型 ID 全局唯一）
+- 按请求模型 ID 路由：`llm_prox` 轮询模型列表；具体模型 ID 直连对应后端/本地进程（后端 name 与 scheduling 条目 key 启动时校验互不重复）
 - 客户端特征路由规则（`routing`）：按 User-Agent（包含匹配）/ 请求头（精确匹配）把 `llm_prox` 流量固定到后端标签池并池内自动故障转移
 - 每后端 `model` 重写与 `api_key` 注入，客户端 key 与后端 key 相互隔离
 - 可选进程调度：自动启停本地 `llama-server`，按请求模型 ID 识别 coding 流量，background 模型就绪时作为动态节点入池
@@ -49,10 +49,11 @@ English UI：
 |---|---|
 | `llm_prox`（或省略） | 默认轮询模型列表：命中路由规则时进入规则 pool 子池，否则进入全量代理池（`backends.list` + 就绪的本地节点），按权重策略负载均衡 |
 | `scheduling` 条目 key（模型 ID） | 本地调度进程：请求哪个模型 ID 就加载/切换到哪个模型（未就绪时自动拉起并等待；coding 模式续期开发租约；声明了 `gpu` 的 background 在 coding 租约仍活跃时被占卡，返回 503，纯 CPU background 不受影响） |
-| `backends.list[].model` | 直连部署该模型的后端（单后端，不故障转移） |
+| `backends.list[].name`（客户端模型 ID） | 直连该后端：`model` 字段自动改写为后端声明的上游模型 ID，`api_key` 自动注入（单后端，不故障转移） |
+| `backends.list[].model`（兼容路径） | 旧配置以 model 作为模型 ID 时同样直连该后端 |
 | 未配置的其他模型 ID | 400 错误 |
 
-**模型 ID 唯一性**：启动时校验所有模型 ID（`backends.list[].model` 与 `scheduling` 条目 key）互不重复，且不与 `llm_prox` 冲突；重复时拒绝启动，保证具体模型路由无歧义。
+**模型 ID 唯一性**：客户端模型 ID 空间由后端 `name` 与 `scheduling` 条目 key 构成，启动时校验两者互不重复，且不与 `llm_prox` 冲突；重复时拒绝启动，保证具体模型路由无歧义。`backends.list[].model` 是纯上游细节（转发时改写请求体 model 字段），多个后端可声明同一 model（同供应商不同 API key），不校验唯一。
 
 配置 `scheduling` 后进入**进程调度模式**，`llm_prox` 流量的代理池构成：
 
@@ -63,7 +64,7 @@ English UI：
 
 调度细节：
 
-- **模型条目**：`scheduling` 下以模型 ID 为 key（key 即模型 ID，小写生效），每个条目含 `mode`（`coding` 或 `background`）、`command`、`readiness_url`、`api_key`、`log_file`，background 条目另可用 `autostart`/`resident`/`no_pool`/`sleep_timeout`/`gpu`/`weight`/`tags`。coding 与 background 条目均可多个。`lease`/`switch` 是保留 key，不得用作模型 ID。
+- **模型条目**：`scheduling` 下以模型 ID 为 key（key 即模型 ID，小写生效），每个条目含 `mode`（`coding` 或 `background`）、`command`、`readiness_url`、`api_key`、`log_file`，background 条目另可用 `autostart`/`resident`/`no_pool`/`sleep_timeout`/`gpu`/`weight`/`tags`。coding 与 background 条目均可多个。`lease`/`switch`/`models_file`/`state_file` 是保留 key，不得用作模型 ID。模型条目也可拆到外部包含文件（`scheduling.models_file`，支持多个文件，变更同样热加载）。
 - **background 模式（启动集 + 按需）**：`autostart: true` 的成员构成**启动集**，代理启动时并行加载（各自独立端口，可各绑一张 GPU）；就绪后以条目 `weight`（缺省 1）作为名为 `local-background` 的动态节点加入代理池参与负载均衡；探测失败或进程意外退出时自动出池，恢复就绪后重新入池。未标 `autostart` 的 background **不随启动加载**，收到其模型 ID 请求时才单独拉起，与运行中的成员并行运行（不打断它们）。
 - **coding 模式（按需）**：收到流量才切换；coding 态下只停**声明了 `gpu` 的** background 成员让显存，未声明 `gpu` 的纯 CPU 成员与 `resident` 成员保留运行；距最后一次 coding 模型流量超过 `scheduling.lease.coding_idle_timeout`（例 30m）后，代理优雅停掉 coding 进程并切回 **background 启动集**，避免大模型常驻占用显存。
 - **`gpu`（background 可选）**：声明该进程占用的 GPU（如 `"CUDA1"`，大小写不敏感），调度器据此做 **per-GPU 独占仲裁**：同一 `gpu` 上的非 `resident` 模型运行时互斥换入——请求其中一方时先把同卡另一方优雅停掉（排空在途、等显存释放）再加载，因此同卡模型**可共用同一端口**；启动集内两个成员不能声明同一 `gpu`；`resident` 模型的 `gpu` 被独占钉死，其他模型声明同卡时配置校验直接报错。未声明 = 纯 CPU（不占显存，不参与仲裁）。
@@ -231,21 +232,33 @@ database:
 
 backends:
   strategy: "wrr"               # wrr | swrr | wr | rr | random
+  # 外部后端包含文件（支持多个）：每个文件内容为后端条目列表（与 list 项结构相同），
+  # 相对路径相对主配置文件目录解析，按文件顺序合并进 list（内联在前），name 重复即报错；
+  # 包含文件与主配置一样被监视，变更即热加载
+  #list_file:
+  #  - "backends/gpu-a.yaml"
+  #  - "backends/gpu-b.yaml"
   list:
-    - name: "gpu-server-1"
+    - name: "gpu-server-1"    # 后端唯一标识 = 客户端模型 ID（请求体 model 填该 name 直连此
+                               # 后端；与 scheduling 条目 key 不重复）
       url: "http://gpu-server-1:8080"
       weight: 50
       enabled: true
-      model: "qwen"             # 后端实际部署的模型 ID，转发时自动重写请求体 model 字段
+      model: "qwen"             # 该后端在供应商侧部署的模型 ID，转发时自动重写请求体 model 字段；
+                                 # 多个后端可声明同一 model（同供应商不同 API key）
       api_key: "secret-1"       # 后端 API Key，转发时自动注入 Authorization: Bearer <key>
       # tags: ["fast"]          # 可选：加入的路由标签池，routing 规则按 pool 标签选择该后端；
                                  # 含 "tool_call" 即加入 tool_call 子池
-    - name: "gpu-server-2"
+    - name: "gpu-server-2"    # 客户端模型 ID（同上）
       url: "http://gpu-server-2:8080"
       weight: 30
       enabled: true
-      model: "deepseek"
+      model: "deepseek"        # 上游模型 ID（纯供应商侧细节，可重复）
       api_key: "secret-2"
+    # 顺序继承：条目省略 url / api_key 时继承上一条的有效值（第一条必须显式设 url；
+    # 包含文件内部同样继承，但不跨文件）。适合同供应商多模型 / 多 key 的批量配置：
+    # - name: "modelscope/qwen3.5-35b-a3b"
+    #   model: "Qwen/Qwen3.5-35B-A3B"        # 继承上一条的 url 与 api_key
 
 # 路由规则（可选）：把特定客户端特征的请求固定到指定标签池，首条命中生效；
 # 未配置时不存在路由规则，全部流量走默认池
@@ -273,7 +286,14 @@ proxy:
 # 进程调度（可选）：配置后启用模型 ID 驱动的本地进程管理，未配置则保持纯转发模式。
 # 条目 key 即模型 ID（小写生效）：请求体 model 为该值即路由到该进程。
 # 配置了 command 的条目 readiness_url 必填；所有模型 ID 启动时校验全局唯一，且不与 llm_prox 冲突。
+# lease/switch/models_file/state_file 为保留 key，不得用作模型 ID。
 scheduling:
+  # 外部模型条目包含文件（支持多个）：每个文件内容为「模型 ID → 进程条目」映射
+  # （与内联条目结构相同），相对路径相对主配置文件目录解析，按文件顺序并入，
+  # 模型 ID 重复即报错；包含文件与主配置一样被监视，变更即热加载
+  #models_file:
+  #  - "scheduling/coding.yaml"
+  #  - "scheduling/background.yaml"
   # coding 模型（按需）：收到流量才加载，空闲租约到期后停掉切回 background 启动集。
   # coding 与 background 可共用同一端口（coding 运行期间占卡的 background 已停止）。
   qwen3.8:
@@ -334,7 +354,9 @@ scheduling:
 
 - `proxy.api_key`：客户端访问代理的 key，配置后所有代理转发请求必须携带 `Authorization: Bearer <key>`，否则 401；留空则不做客户端鉴权。
 - `backends.list[].api_key` / `scheduling.*.api_key`：转发到对应后端时自动注入该后端的 key；未配置则客户端的 `Authorization` 头原样透传。
-- `backends.list[].model`：配置后转发前自动重写请求体中的 `model` 字段为该后端实际部署的模型 ID，客户端无需关心各后端模型名不一致的问题。
+- `backends.list[].name`：客户端模型 ID。请求体 `model` 为该 name 时直连此后端；`name` 全局唯一，与 scheduling 条目 key 不重复。
+- `backends.list[].url` / `backends.list[].api_key`：顺序继承——条目省略时继承上一条的有效值（列表顺序前向填充）；`name`/`model` 是身份、`weight`/`tags` 是行为，不参与继承。第一条必须显式设 `url`；包含文件内部同样继承，但不跨文件。
+- `backends.list[].model`：配置后转发前自动重写请求体中的 `model` 字段为该后端在供应商侧部署的模型 ID，客户端无需关心各后端模型名不一致的问题；多个后端可声明同一 model（如两个 API key）。
 
 ## Web 面板
 
@@ -350,7 +372,7 @@ scheduling:
 
 ## API 端点
 
-监控端点均位于 `/_proxy` 前缀下，其余路径按代理转发处理（`/v1/models` 由代理自身应答：返回 `llm_prox` 与全部已配置的具体模型 ID，不转发）。
+监控端点均位于 `/_proxy` 前缀下，其余路径按代理转发处理（`/v1/models` 由代理自身应答：返回 `llm_prox`、全部后端 name 与调度模型条目 key，不转发）。
 
 ```text
 GET    /_proxy/                          服务信息与端点列表

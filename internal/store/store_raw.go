@@ -1,8 +1,8 @@
-// Package store 封装请求持久化、原始报文存储与统计查询。
 package store
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -47,15 +47,21 @@ func zstdDec() *zstd.Decoder {
 var zstdMagic = []byte{0x28, 0xb5, 0x2f, 0xfd}
 
 // ReadCompressedFile 读取 zstd 压缩的原始报文文件（按 magic 校验格式）。
+var errNotZstd = errors.New("not a zstd file")
+
 func ReadCompressedFile(path string) ([]byte, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read raw payload %s: %w", path, err)
 	}
 	if !bytes.HasPrefix(raw, zstdMagic) {
-		return nil, fmt.Errorf("not a zstd file: %s", filepath.Base(path))
+		return nil, fmt.Errorf("%w: %s", errNotZstd, filepath.Base(path))
 	}
-	return zstdDec().DecodeAll(raw, nil)
+	out, err := zstdDec().DecodeAll(raw, nil)
+	if err != nil {
+		return nil, fmt.Errorf("decode zstd %s: %w", filepath.Base(path), err)
+	}
+	return out, nil
 }
 
 func (st *Store) SaveRawPayload(requestID string, kind string, data []byte) (string, error) {
@@ -66,7 +72,7 @@ func (st *Store) SaveRawPayload(requestID string, kind string, data []byte) (str
 	relDir := filepath.Join("raw", dateDir)
 	fullDir := filepath.Join(st.dataDir, relDir)
 	if err := os.MkdirAll(fullDir, 0o755); err != nil {
-		return "", err
+		return "", fmt.Errorf("create raw payload dir %s: %w", fullDir, err)
 	}
 	fileName := fmt.Sprintf("%s-%s.zst", requestID, kind)
 	relPath := filepath.Join(relDir, fileName)
@@ -74,7 +80,7 @@ func (st *Store) SaveRawPayload(requestID string, kind string, data []byte) (str
 
 	compressed := zstdEnc().EncodeAll(data, nil)
 	if err := os.WriteFile(fullPath, compressed, 0o644); err != nil {
-		return "", err
+		return "", fmt.Errorf("write raw payload %s: %w", fullPath, err)
 	}
 	return relPath, nil
 }

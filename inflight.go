@@ -1,5 +1,3 @@
-// inflight.go 跟踪正在处理（已选中后端、尚未完成）的请求，
-// 供监控面板实时展示“当前请求”的客户端 IP、User-Agent 等信息。
 package main
 
 import (
@@ -9,6 +7,8 @@ import (
 )
 
 // inflightInfo 描述一条在途（进行中）请求，字段与落库记录的前半段一致。
+// 本文件跟踪正在处理（已选中后端、尚未完成）的请求，供监控面板实时展示
+// “当前请求”的客户端 IP、User-Agent 等信息。
 type inflightInfo struct {
 	ID         string    `json:"id"`
 	ClientIP   string    `json:"client_ip"`

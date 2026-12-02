@@ -1,10 +1,12 @@
+package scheduler
+
 // reconcile.go 探活循环与成员级崩溃恢复：Loop 周期性驱动 reconcile——background
 // 组成员进程意外退出时只重启该成员（restartMember），未就绪进程探测成功即标记就绪；
 // 同时检查 coding 空闲租约，到期切回默认 background 组。
-package scheduler
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"time"
 
@@ -29,7 +31,7 @@ func (s *Scheduler) Loop(ctx context.Context) {
 	// 租约定时器必须跨轮次持久化：若每轮重建，探活 ticker 会先于任何 >probeInterval
 	// 的租约定时器触发并 Stop 掉它，导致 idle 切回 background 的分支永不执行。
 	// lease 支持热更新（SetTimings）：值变化时重建；运行中从 0 改为 >0 不生效
-	//（Loop 已退出），属边界情况，需重启。
+	// （Loop 已退出），属边界情况，需重启。
 	var (
 		leaseTimer *time.Timer
 		curLease   time.Duration
@@ -79,6 +81,13 @@ func (s *Scheduler) Loop(ctx context.Context) {
 	}
 }
 
+// snap 是 reconcile 每轮探活的进程槽位快照（id/模式/槽位指针）。
+type snap struct {
+	id   string
+	mode string
+	sl   *procSlot
+}
+
 // reconcile 周期性检查全部在运行进程：background 组成员进程意外退出时只重启该
 // 成员（其余成员继续服务）；未就绪进程探测成功即标记就绪并放行等待者。
 // coding 进程退出不自动重启（下次 coding 请求重新触发切换）。
@@ -108,11 +117,6 @@ func (s *Scheduler) reconcile(ctx context.Context) {
 		return
 	}
 
-	type snap struct {
-		id   string
-		mode string
-		sl   *procSlot
-	}
 	s.mu.Lock()
 	var items []snap
 	for id, sl := range s.procs {
@@ -134,33 +138,7 @@ func (s *Scheduler) reconcile(ctx context.Context) {
 			continue
 		}
 		if it.sl.readyOK {
-			// 无包装命令的槽位（启动时接管 / setsid 派生的独立服务）：探活循环
-			// 是唯一能发现其退出的途径。端口持有者已消失时降级为崩溃态（下一轮
-			// 走常规路径重启/恢复）；先按端口重新解析，避免解析瞬时失败误判。
-			if it.sl.cmd == nil {
-				s.mu.Lock()
-				sl := s.procs[it.id]
-				if sl != nil && sl.cmd == nil && !sl.running() {
-					if sl.port > 0 {
-						if pid, err := resolveServerPID(sl.port); err == nil {
-							sl.serverPID = pid
-						}
-					}
-					if !sl.running() && !sl.sleeping {
-						sl.readyOK = false
-						sl.serverPID = 0
-						s.recordStartupFailLocked(it.id)
-						log.WithCtx(ctx).Warnf("[scheduler] %s adopted server exited (fail #%d)", it.id, s.failCount[it.id])
-					}
-				}
-				s.mu.Unlock()
-				continue
-			}
-			// 就绪且未休眠：判断是否闲置到该休眠（仅 no_pool background 成员可配置
-			// sleep_timeout）。
-			if it.mode == config.ModeBackground && e.SleepTimeout > 0 && s.idleForSleep(it.id, e.SleepTimeout) {
-				s.sleepMember(ctx, it.id)
-			}
+			s.reconcileReadySlot(ctx, it, e)
 			continue
 		}
 		if e.ReadinessURL == "" {
@@ -171,46 +149,115 @@ func (s *Scheduler) reconcile(ctx context.Context) {
 		// 视为真正退出：只重启 background 组成员（coding 进程由请求驱动
 		// 重新加载），同时清除过期的 serverPID 登记。
 		if it.sl.cmd == nil {
-			adopted := false
-			if it.sl.port > 0 {
-				if pid, err := resolveServerPID(it.sl.port); err == nil {
-					s.mu.Lock()
-					if sl := s.procs[it.id]; sl != nil && sl.cmd == nil {
-						sl.serverPID = pid
-					}
-					s.mu.Unlock()
-					log.WithCtx(ctx).Infof("[scheduler] model %s wrapper exited, adopted detached server pid=%d", it.id, pid)
-					adopted = true
+			if !s.adoptDetachedServer(ctx, it.id) && !s.wrapperStillRunningLocked(it.id) {
+				if it.mode == config.ModeBackground {
+					log.WithCtx(ctx).Warnf("[scheduler] background member %s process exited, restarting member only", it.id)
+					s.restartMember(ctx, it.id)
 				}
+				continue
 			}
-			if !adopted {
-				s.mu.Lock()
-				sl := s.procs[it.id]
-				// 重启接管后仍在加载的进程（包装进程 PID 已登记、端口尚未起）：
-				// 仍存活，不重启，落到下方照常就绪探测。
-				stillRunning := sl != nil && sl.running()
-				if !stillRunning && sl != nil {
-					sl.serverPID = 0
-				}
-				s.mu.Unlock()
-				if !stillRunning {
-					if it.mode == config.ModeBackground {
-						log.WithCtx(ctx).Warnf("[scheduler] background member %s process exited, restarting member only", it.id)
-						s.restartMember(ctx, it.id)
-					}
-					continue
-				}
-			}
+			// 接管成功，或重启接管后仍在加载的进程（包装进程 PID 已登记、
+			// 端口尚未起）：落到下方照常就绪探测。
 		}
-		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		if s.probeReady(probeCtx, e.ReadinessURL, e.APIKey) {
-			cancel()
-			s.markSlotReady(it.id)
-			log.WithCtx(ctx).Infof("[scheduler] model %s became ready (reconciled)", it.id)
-			continue
-		}
-		cancel()
+		s.probeAndMarkReady(ctx, it, e)
 	}
+}
+
+// reconcileReadySlot 处理已就绪成员：无包装命令的槽位（启动时接管 / setsid 派生的
+// 独立服务）探活循环是唯一能发现其退出的途径，端口持有者已消失时降级为崩溃态
+// （下一轮走常规路径重启/恢复）；其余就绪成员判断是否闲置到该休眠（仅 no_pool
+// background 成员可配置 sleep_timeout）。
+func (s *Scheduler) reconcileReadySlot(ctx context.Context, it snap, e *config.ProcessConfig) {
+	// 无包装命令的槽位：端口持有者已消失时降级为崩溃态；先按端口重新解析，
+	// 避免解析瞬时失败误判。
+	if it.sl.cmd == nil {
+		s.checkAdoptedServerExit(ctx, it.id)
+		return
+	}
+	if it.mode == config.ModeBackground && e.SleepTimeout > 0 && s.idleForSleep(it.id, e.SleepTimeout) {
+		s.sleepMember(ctx, it.id)
+	}
+}
+
+// checkAdoptedServerExit 检查无包装命令的已就绪槽位是否已退出：按端口重新解析真实
+// 服务，仍存活则接管维持运行态；确认无监听者才降级为崩溃态（清 readyOK 与
+// serverPID、记启动失败，下一轮 reconcile 走常规路径重启/恢复）。休眠成员不处理。
+func (s *Scheduler) checkAdoptedServerExit(ctx context.Context, id string) {
+	s.mu.Lock()
+	sl := s.procs[id]
+	if sl == nil || sl.cmd != nil || sl.running() {
+		s.mu.Unlock()
+		return
+	}
+	port := sl.port
+	if port > 0 {
+		if pid, err := resolveServerPID(port); err == nil {
+			sl.serverPID = pid
+			s.mu.Unlock()
+			return
+		}
+	}
+	if sl.sleeping {
+		s.mu.Unlock()
+		return
+	}
+	sl.readyOK = false
+	sl.serverPID = 0
+	s.recordStartupFailLocked(id)
+	failNo := s.failCount[id]
+	s.mu.Unlock()
+	log.WithCtx(ctx).Warnf("[scheduler] %s adopted server exited (fail #%d)", id, failNo)
+}
+
+// adoptDetachedServer 按端口接管包装脚本退出后仍在运行的真实服务（如 setsid
+// 派生的推理服务）：成功则登记 serverPID 并返回 true。
+func (s *Scheduler) adoptDetachedServer(ctx context.Context, id string) bool {
+	s.mu.Lock()
+	sl := s.procs[id]
+	port := 0
+	if sl != nil && sl.cmd == nil {
+		port = sl.port
+	}
+	s.mu.Unlock()
+	if port <= 0 {
+		return false
+	}
+	pid, err := resolveServerPID(port)
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	if sl := s.procs[id]; sl != nil && sl.cmd == nil {
+		sl.serverPID = pid
+	}
+	s.mu.Unlock()
+	log.WithCtx(ctx).Infof("[scheduler] model %s wrapper exited, adopted detached server pid=%d", id, pid)
+	return true
+}
+
+// wrapperStillRunningLocked 报告包装命令已退出的槽位是否仍有存活进程（重启接管后
+// 仍在加载：包装进程 PID 已登记、端口尚未起）；进程已退出时清除过期的 serverPID
+// 登记并返回 false。
+func (s *Scheduler) wrapperStillRunningLocked(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sl := s.procs[id]
+	stillRunning := sl != nil && sl.running()
+	if !stillRunning && sl != nil {
+		sl.serverPID = 0
+	}
+	return stillRunning
+}
+
+// probeAndMarkReady 做一次就绪探测（3s 超时），成功则标记就绪并放行等待者。
+func (s *Scheduler) probeAndMarkReady(ctx context.Context, it snap, e *config.ProcessConfig) {
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if !s.probeReady(probeCtx, e.ReadinessURL, e.APIKey) {
+		return
+	}
+	s.markSlotReady(it.id)
+	log.WithCtx(ctx).Infof("[scheduler] model %s became ready (reconciled)", it.id)
 }
 
 // restartMember 原地重启已退出的 background 组成员进程：复用同一就绪 channel
@@ -247,12 +294,12 @@ func (s *Scheduler) restartMember(ctx context.Context, id string) {
 	}
 
 	f, err := openProcessLog(e.LogFile)
-	if err != nil {
+	if err != nil && !errors.Is(err, errNoProcessLog) {
 		log.WithCtx(ctx).Warnf("[scheduler] reopen log file %s failed: %v", e.LogFile, err)
 	}
 	// 重启前同样清理端口残留监听者，避免半死服务占用端口导致新进程绑定失败。
 	s.freeOccupiedPort(ctx, readinessPort(e), s.sw.KillTimeout)
-	cmd := exec.Command("/bin/sh", "-c", e.Command)
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", e.Command) //nolint:gosec // G204: e.Command 来自本地配置文件，属受信任输入
 	if f != nil {
 		cmd.Stdout = f
 		cmd.Stderr = f
@@ -282,7 +329,7 @@ func (s *Scheduler) restartMember(ctx context.Context, id string) {
 	sl.sleeping = false // 唤醒即脱离休眠态，reconcile 恢复正常探活
 	sl.logFile = f
 	s.mu.Unlock()
-	go s.reap(id, cmd)
+	go s.reap(ctx, id, cmd)
 	// 唤醒后的就绪探测交给 reconcile 探活循环：非休眠且进程存活的成员会被 probe，
 	// 就绪后由 markSlotReady 关闭（休眠时换的）新 readyCh。不在此处另起 waitReady
 	// goroutine，避免在测试里对永不就绪的 sleep 进程空转到 startup_timeout 而泄漏。

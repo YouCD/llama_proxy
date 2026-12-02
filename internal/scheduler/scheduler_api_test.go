@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -104,8 +105,8 @@ func TestProcessLogFileCaptured(t *testing.T) {
 
 func TestOpenProcessLogEmpty(t *testing.T) {
 	f, err := openProcessLog("")
-	if err != nil {
-		t.Fatalf("open empty log: %v", err)
+	if !errors.Is(err, errNoProcessLog) {
+		t.Fatalf("open empty log: want errNoProcessLog, got %v", err)
 	}
 	if f != nil {
 		t.Fatal("expected nil file for empty log path")
@@ -269,3 +270,43 @@ func TestMarkSlotReadyReusesRestartChannel(t *testing.T) {
 
 // waitSwitchInflight 轮询等待在途切换登记的目标描述（background 组为 "group"，
 // coding 为模型 ID）。
+
+// TestLocalNodesStableOrder 回归：LocalNodes 内部按 ModelID 排序。历史上它直接
+// 返回 map 迭代的随机顺序，池同步用「按序拼接的签名」判断入池成员是否变化——
+// 两个就绪成员下签名每秒在两种顺序间抖动，触发 balancer 反复 Update 并打印池日志。
+// 修复后反复调用必须返回同一稳定顺序。
+func TestLocalNodesStableOrder(t *testing.T) {
+	s := newResidentTestScheduler(t, time.Hour)
+	ctx := context.Background()
+	if err := s.Start(ctx); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	// 等两个 background 成员都就绪。
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		nodes := s.LocalNodes()
+		if len(nodes) == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("LocalNodes = %d, want 2 ready background nodes", len(nodes))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	first := s.LocalNodes()
+	got := make([]string, 0, len(first))
+	for _, n := range first {
+		got = append(got, n.ModelID)
+	}
+	// 期望顺序：字典序 [bg-model, resident-model]。
+	if len(got) != 2 || got[0] != "bg-model" || got[1] != "resident-model" {
+		t.Fatalf("LocalNodes order = %v, want [bg-model resident-model]", got)
+	}
+	// 反复调用 200 次，顺序必须恒定（map 迭代随机顺序会在两种排列间抖动）。
+	for i := 0; i < 200; i++ {
+		nodes := s.LocalNodes()
+		if len(nodes) != 2 || nodes[0].ModelID != "bg-model" || nodes[1].ModelID != "resident-model" {
+			t.Fatalf("iteration %d: LocalNodes order unstable = %v", i, nodes)
+		}
+	}
+}

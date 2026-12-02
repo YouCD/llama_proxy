@@ -14,7 +14,7 @@ type Store struct {
 	db      db.Database
 	dataDir string
 	// retentionDays 数据保留天数，atomic 支持配置热更新（SetRetentionDays）。
-	retentionDays atomic.Int32
+	retentionDays atomic.Int64
 	// cleanupDBRecords 定时清理时是否删除数据库历史记录；默认 false（永久保留，只清 raw/）。
 	cleanupDBRecords atomic.Bool
 	isPostgres       bool
@@ -30,26 +30,18 @@ func New(database db.Database, dataDir string, retentionDays int) *Store {
 		dataDir:    dataDir,
 		isPostgres: db.IsPostgresDB(database),
 	}
-	st.retentionDays.Store(int32(retentionDays))
+	st.retentionDays.Store(int64(retentionDays))
 	return st
 }
 
 // SetRetentionDays 热更新数据保留天数（Cleanup 下一次执行时生效）。
 func (st *Store) SetRetentionDays(days int) {
-	st.retentionDays.Store(int32(days))
+	st.retentionDays.Store(int64(days))
 }
 
 // SetCleanupDBRecords 热更新是否删除数据库历史记录（Cleanup 下一次执行时生效）。
 func (st *Store) SetCleanupDBRecords(enabled bool) {
 	st.cleanupDBRecords.Store(enabled)
-}
-
-// activeCount 返回在途请求数（Active 未注入时按 0 计）。
-func (st *Store) activeCount() int64 {
-	if st.Active != nil {
-		return st.Active()
-	}
-	return 0
 }
 
 func filterTimeArg(t time.Time, isPostgres bool) any {
@@ -59,8 +51,8 @@ func filterTimeArg(t time.Time, isPostgres bool) any {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
-// effectiveWindow 返回筛选生效的 [from, to] 时间窗口。
-// 若 filter 指定了绝对时间（TimeFrom/TimeTo）则优先使用，否则回退到"最近 fallbackHours 小时"。
+// EffectiveWindow 返回筛选生效的 [from, to] 时间窗口。
+// 若 filter 指定了绝对时间（TimeFrom/TimeTo）则优先使用，否则回退到“最近 fallbackHours 小时”。
 func (st *Store) EffectiveWindow(f model.RequestFilter, fallbackHours int) (time.Time, time.Time) {
 	now := time.Now().UTC()
 	from := now.Add(-time.Duration(fallbackHours) * time.Hour)
@@ -141,14 +133,21 @@ func appendRequestFilterSQL(query string, args []any, f model.RequestFilter, isP
 	return query, args
 }
 
-// getDailyStats 按天聚合请求数与 token 用量。
-// 返回按日期升序排列的每日统计，覆盖最近 days 天。
+// DataDir 返回原始报文存储目录。
+func (st *Store) DataDir() string { return st.dataDir }
+
+// activeCount 返回在途请求数（Active 未注入时按 0 计）。
+func (st *Store) activeCount() int64 {
+	if st.Active != nil {
+		return st.Active()
+	}
+	return 0
+}
+
+// createdAtValue 将时间转换为数据库参数（PostgreSQL 用 time.Time，SQLite 用 RFC3339Nano 字符串）。
 func (st *Store) createdAtValue(t time.Time) any {
 	if st.isPostgres {
 		return t.UTC()
 	}
 	return t.UTC().Format(time.RFC3339Nano)
 }
-
-// RecordBackendMetrics 将抓取自后端 /metrics 的指标写入 backend_metrics 表。
-func (st *Store) DataDir() string { return st.dataDir }

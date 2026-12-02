@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -48,36 +49,7 @@ func (s *Server) enrichBackendMeta(items []map[string]any, f model.RequestFilter
 		return
 	}
 	topModels, _ := s.store.GetBackendTopModels(f, 3)
-
-	var meta map[string]map[string]any
-	if _, yamlCfg := s.snapshot(); yamlCfg != nil {
-		meta = make(map[string]map[string]any, len(yamlCfg.Backends.List)+1)
-		for _, b := range yamlCfg.Backends.List {
-			if b.URL == "" {
-				continue
-			}
-			meta[b.URL] = map[string]any{"model": b.Model, "tags": sortedTagList(b.EffectiveTags())}
-		}
-		// 本地 background 组成员就绪时同样附带模型与标签（每个就绪成员各一条）。
-		if s.scheduler != nil {
-			for _, node := range s.scheduler.LocalNodes() {
-				if node.BaseURL == "" {
-					continue
-				}
-				if _, ok := meta[node.BaseURL]; ok {
-					continue
-				}
-				tags := make(map[string]bool, len(node.Tags))
-				for _, t := range node.Tags {
-					if t = strings.TrimSpace(t); t != "" {
-						tags[t] = true
-					}
-				}
-				meta[node.BaseURL] = map[string]any{"model": node.ModelID, "tags": sortedTagList(tags)}
-			}
-		}
-	}
-
+	meta := s.backendMetaSnapshot()
 	for _, it := range items {
 		url, _ := it["backend_url"].(string)
 		var models []string
@@ -87,27 +59,59 @@ func (s *Server) enrichBackendMeta(items []map[string]any, f model.RequestFilter
 			}
 			it["tags"] = m["tags"]
 		}
-		for _, m := range topModels[url] {
-			if len(models) >= 3 {
-				break
-			}
-			if !sliceContains(models, m) {
-				models = append(models, m)
-			}
-		}
+		models = appendTopModels(models, topModels[url])
 		if len(models) > 0 {
 			it["model"] = models
 		}
 	}
 }
 
-func sliceContains(list []string, v string) bool {
-	for _, s := range list {
-		if s == v {
-			return true
+// backendMetaSnapshot 按当前配置构建后端元信息表（部署模型、路由标签），
+// 含池内后端与就绪的本地 background 组成员（每个就绪成员各一条）。
+func (s *Server) backendMetaSnapshot() map[string]map[string]any {
+	_, yamlCfg := s.snapshot()
+	if yamlCfg == nil {
+		return nil
+	}
+	meta := make(map[string]map[string]any, len(yamlCfg.Backends.List)+1)
+	for _, b := range yamlCfg.Backends.List {
+		if b.URL == "" {
+			continue
+		}
+		meta[b.URL] = map[string]any{"model": b.Model, "tags": sortedTagList(b.EffectiveTags())}
+	}
+	if s.scheduler != nil {
+		for _, node := range s.scheduler.LocalNodes() {
+			if node.BaseURL == "" {
+				continue
+			}
+			if _, ok := meta[node.BaseURL]; ok {
+				continue
+			}
+			tags := make(map[string]bool, len(node.Tags))
+			for _, t := range node.Tags {
+				if t = strings.TrimSpace(t); t != "" {
+					tags[t] = true
+				}
+			}
+			meta[node.BaseURL] = map[string]any{"model": node.ModelID, "tags": sortedTagList(tags)}
 		}
 	}
-	return false
+	return meta
+}
+
+// appendTopModels 补充时间窗口内实际承载的模型（按请求记录统计），
+// 总数不超过 3 个并去重。
+func appendTopModels(models []string, top []string) []string {
+	for _, m := range top {
+		if len(models) >= 3 {
+			break
+		}
+		if !slices.Contains(models, m) {
+			models = append(models, m)
+		}
+	}
+	return models
 }
 
 // sortedTagList 返回按字典序排序的标签列表，保证展示顺序稳定。

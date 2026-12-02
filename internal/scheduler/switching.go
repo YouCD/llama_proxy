@@ -1,6 +1,7 @@
+package scheduler
+
 // switching.go 状态切换机制：switchTo 串行化执行"排空→停止全部→并行启动→等待就绪"，
 // 并实现 coding > background 的在途切换抢占（preemptLowerPriority）与就绪登记。
-package scheduler
 
 import (
 	"context"
@@ -20,66 +21,90 @@ import (
 	"github.com/youcd/toolkit/log"
 )
 
+// errSwitchPreempted 在途切换被更高优先级请求抢占。
+var errSwitchPreempted = errors.New("switch preempted by higher-priority request")
+
 // switchTo 把调度器切换到目标状态：停止当前全部进程，并行启动 ids 中的全部模型
 // 进程，并等待各自就绪（共享一个可被抢占取消的 switchCtx）。
 // 通过 switchMu 串行化整个切换过程（含 drain/停止旧进程/等待就绪），
 // 防止并发切换互相覆盖进程槽位。返回每个模型的就绪 channel 与整体错误
 // （任一成员启动超时/失败即报错，但各 channel 仍有效，可交由探活循环恢复）。
 func (s *Scheduler) switchTo(ctx context.Context, ids []string, mode string) (map[string]chan struct{}, error) {
-	// 优雅排空在途请求（被停止的进程可能仍有人在途流量）。
-	s.drain()
-
-	// 杀掉 coding 模型前先记录显存基线：进程退出后驱动异步回收显存，
-	// 期间启动大显存模型会 OOM 崩溃循环，需等显存真正释放。
-	gpuBaseline := gpuBaselineTotal()
-
-	// 停止当前全部进程。
-	s.stopAll(ctx)
-
-	// 等被杀模型的显存释放完毕再启动新模型（无 GPU 时立即返回）。
-	s.waitForGPURelease(ctx, gpuBaseline, 60*time.Second)
+	// 执行切换前置步骤（排空在途请求、停止全部进程、等显存释放）。
+	s.prepareSwitch(ctx)
 
 	// 启动目标状态的全部模型进程。toWait 收集需要等待就绪的成员（启动中的与已在
 	// 运行的）；休眠成员被跳过——组切换不打扰休眠，仅保留 expected 登记。
 	chs := make(map[string]chan struct{}, len(ids))
 	var toWait []string
 	for _, id := range ids {
-		entry := s.cfg.Entry(id)
-		if entry == nil {
-			chs[id] = make(chan struct{})
+		if s.prepareSlotForSwitch(ctx, id, chs) {
 			toWait = append(toWait, id)
-			continue
 		}
-		// 已在运行的模型（coding 切换时保留的 resident 成员）：复用原槽位与就绪
-		// channel，不重启、不清端口，避免误杀正在运行的常驻进程。
-		s.mu.Lock()
-		existing := s.procs[id]
-		running := existing != nil && existing.running()
-		sleeping := existing != nil && existing.sleeping
-		s.mu.Unlock()
-		if running {
-			chs[id] = existing.readyCh
-			s.mu.Lock()
-			s.expected[id] = true
-			s.mu.Unlock()
-			toWait = append(toWait, id)
-			continue
-		}
-		if sleeping {
-			// 休眠成员：组切换不打扰它——不唤醒、不启动、不等待就绪，仅保留 expected
-			// 登记。它由直接请求经 ensureBackground→restartMember 唤醒。
-			s.mu.Lock()
-			s.expected[id] = true
-			s.mu.Unlock()
-			continue
-		}
-		slot := s.launchSlot(ctx, id)
-		chs[id] = slot.readyCh
-		toWait = append(toWait, id)
 	}
 
-	// 更新状态登记：expected 集合与 coding 态标记。expected 采用合并而非清空：
-	// stopAll 已保留 resident 成员的登记，这里只追加目标成员，不抹掉常驻模型。
+	// 更新状态登记（expected 合并与 coding 态标记）并登记在途切换。等待就绪使用
+	// switchCtx（调用方 ctx 的子 context）：更高优先级的切换可通过 switchCancel
+	// 抢占本次切换，即使调用方本身仍在等待也能提前结束等待。
+	switchCtx, switchCancel := s.registerSwitch(ctx, ids, mode)
+	defer switchCancel()
+
+	// 并行等待各成员就绪，记录结果。
+	firstErr, errID := s.collectSwitchResults(switchCtx, toWait)
+	s.logSwitchOutcome(ctx, switchCtx, mode, ids, firstErr, errID)
+	return chs, firstErr
+}
+
+// prepareSwitch 执行切换前置步骤：优雅排空在途请求（被停止的进程可能仍有人在途
+// 流量），杀掉 coding 模型前先记录显存基线（进程退出后驱动异步回收显存，期间启动
+// 大显存模型会 OOM 崩溃循环），停止当前全部进程，再等被杀模型的显存释放完毕
+// （无 GPU 时立即返回）。
+func (s *Scheduler) prepareSwitch(ctx context.Context) {
+	s.drain()
+	gpuBaseline := gpuBaselineTotal(ctx)
+	s.stopAll(ctx)
+	s.waitForGPURelease(ctx, gpuBaseline, 60*time.Second)
+}
+
+// prepareSlotForSwitch 准备单个目标成员的槽位，返回是否需要等待其就绪：无配置
+// 条目（测试桩）与已在运行的成员（coding 切换时保留的 resident 成员）复用原槽位
+// 与就绪 channel，不重启、不清端口，避免误杀正在运行的常驻进程；休眠成员不唤醒、
+// 不启动、不等待，仅保留 expected 登记（由直接请求经 ensureBackground→restartMember
+// 唤醒）；其余成员启动新进程。
+func (s *Scheduler) prepareSlotForSwitch(ctx context.Context, id string, chs map[string]chan struct{}) bool {
+	entry := s.cfg.Entry(id)
+	if entry == nil {
+		chs[id] = make(chan struct{})
+		return true
+	}
+	s.mu.Lock()
+	existing := s.procs[id]
+	running := existing != nil && existing.running()
+	sleeping := existing != nil && existing.sleeping
+	s.mu.Unlock()
+	if running {
+		chs[id] = existing.readyCh
+		s.mu.Lock()
+		s.expected[id] = true
+		s.mu.Unlock()
+		return true
+	}
+	if sleeping {
+		s.mu.Lock()
+		s.expected[id] = true
+		s.mu.Unlock()
+		return false
+	}
+	slot := s.launchSlot(ctx, id)
+	chs[id] = slot.readyCh
+	return true
+}
+
+// registerSwitch 更新状态登记并登记在途切换：expected 采用合并而非清空（stopAll
+// 已保留 resident 成员的登记，这里只追加目标成员，不抹掉常驻模型）；coding 态标记
+// 与最后一次 coding 流量时间；返回可被抢占取消的 switchCtx 与取消函数。
+func (s *Scheduler) registerSwitch(ctx context.Context, ids []string, mode string) (context.Context, context.CancelFunc) {
+	switchCtx, switchCancel := context.WithCancel(ctx)
 	s.mu.Lock()
 	for _, id := range ids {
 		s.expected[id] = true
@@ -87,21 +112,18 @@ func (s *Scheduler) switchTo(ctx context.Context, ids []string, mode string) (ma
 	s.codingModel = ""
 	if mode == config.ModeCoding {
 		s.codingModel = ids[0]
+		s.lastCodingAt = time.Now()
 	}
-	now := time.Now()
-	if mode == config.ModeCoding {
-		s.lastCodingAt = now
-	}
-	// 等待就绪。使用 switchCtx（调用方 ctx 的子 context）：更高优先级的切换
-	// 可通过 switchCancel 抢占本次切换，即使调用方本身仍在等待也能提前结束等待。
-	switchCtx, switchCancel := context.WithCancel(ctx)
 	s.switchTarget = describeTarget(mode, ids)
 	s.switchMode = mode
 	s.switchCancel = switchCancel
 	s.mu.Unlock()
-	defer switchCancel()
+	return switchCtx, switchCancel
+}
 
-	// 并行等待各成员就绪（各自独立超时计时）。
+// collectSwitchResults 并行等待各成员就绪（各自独立超时计时），返回第一个错误与
+// 出错成员 ID。无真实命令（测试桩）的成员直接探测。
+func (s *Scheduler) collectSwitchResults(switchCtx context.Context, toWait []string) (error, string) {
 	type result struct {
 		id  string
 		err error
@@ -110,7 +132,6 @@ func (s *Scheduler) switchTo(ctx context.Context, ids []string, mode string) (ma
 	for _, id := range toWait {
 		entry := s.cfg.Entry(id)
 		if entry == nil || entry.Command == "" {
-			// 无真实命令（测试桩）：直接探测。
 			resCh <- result{id, s.waitReady(switchCtx, "", entry.ReadinessURL, entry.APIKey, s.sw.StartupTimeout, false)}
 			continue
 		}
@@ -120,46 +141,50 @@ func (s *Scheduler) switchTo(ctx context.Context, ids []string, mode string) (ma
 			resCh <- result{id, s.waitReady(switchCtx, id, e.ReadinessURL, e.APIKey, s.sw.StartupTimeout, true)}
 		}(id, entry)
 	}
-
 	var firstErr error
 	var errID string
 	for range toWait {
 		r := <-resCh
 		if r.err == nil {
 			s.markSlotReady(r.id)
-		} else if firstErr == nil {
-			errID = r.id
-			// 取消分类依据 s.preempted（在错误分类时读取，抢占可能发生在就绪等待
-			// 期间）：被更高优先级切换真正抢占才叫"被抢占"；调用方 ctx 被取消
-			// （如 Ctrl+C 优雅关停）时 waitReady 同样返回 context.Canceled，不能误报。
-			s.mu.Lock()
-			preempted := s.preempted
-			s.mu.Unlock()
-			if errors.Is(r.err, context.Canceled) && preempted {
-				firstErr = fmt.Errorf("%s switch preempted by higher-priority request", r.id)
-			} else {
-				firstErr = fmt.Errorf("%s ready probe failed: %w", r.id, r.err)
-			}
+			continue
+		}
+		if firstErr != nil {
+			continue
+		}
+		errID = r.id
+		// 取消分类依据 s.preempted（在错误分类时读取，抢占可能发生在就绪等待
+		// 期间）：被更高优先级切换真正抢占才叫“被抢占”；调用方 ctx 被取消
+		// （如 Ctrl+C 优雅关停）时 waitReady 同样返回 context.Canceled，不能误报。
+		s.mu.Lock()
+		preempted := s.preempted
+		s.mu.Unlock()
+		if errors.Is(r.err, context.Canceled) && preempted {
+			firstErr = fmt.Errorf("%s %w", r.id, errSwitchPreempted)
+		} else {
+			firstErr = fmt.Errorf("%s ready probe failed: %w", r.id, r.err)
 		}
 	}
+	return firstErr, errID
+}
 
+// logSwitchOutcome 记录切换结果日志并清除在途切换登记。
+func (s *Scheduler) logSwitchOutcome(ctx context.Context, switchCtx context.Context, mode string, ids []string, firstErr error, errID string) {
 	s.mu.Lock()
 	wasPreempted := s.preempted
 	slotDead := errID != "" && s.slotDeadLocked(errID)
 	s.clearSwitchInflightLocked()
 	s.mu.Unlock()
-	if firstErr == nil {
+	switch {
+	case firstErr == nil:
 		log.WithCtx(ctx).Infof("[scheduler] %s ready: %s", mode, strings.Join(ids, ","))
-		return chs, nil
-	}
-	if wasPreempted && errors.Is(switchCtx.Err(), context.Canceled) {
+	case wasPreempted && errors.Is(switchCtx.Err(), context.Canceled):
 		log.WithCtx(ctx).Infof("[scheduler] %s switch preempted by higher-priority request", strings.Join(ids, ","))
-	} else if slotDead {
+	case slotDead:
 		log.WithCtx(ctx).Warnf("[scheduler] %s startup failed: process exited before ready (failure recorded, restart backoff applied)", strings.Join(ids, ","))
-	} else {
+	default:
 		log.WithCtx(ctx).Warnf("[scheduler] %s: %v (still running, will reconcile later)", strings.Join(ids, ","), firstErr)
 	}
-	return chs, firstErr
 }
 
 // freeOccupiedPort 在启动新服务前清理端口上的残留监听进程（TERM 整树，超时
@@ -220,7 +245,7 @@ func (s *Scheduler) launchSlot(ctx context.Context, id string) *procSlot {
 	}
 	slot.port = readinessPort(e)
 	f, err := openProcessLog(e.LogFile)
-	if err != nil {
+	if err != nil && !errors.Is(err, errNoProcessLog) {
 		log.WithCtx(ctx).Warnf("[scheduler] open log file %s failed: %v", e.LogFile, err)
 	}
 	slot.logFile = f
@@ -239,7 +264,7 @@ func (s *Scheduler) launchSlot(ctx context.Context, id string) *procSlot {
 		s.freeOccupiedPort(ctx, slot.port, s.sw.KillTimeout)
 		// 加载起点：面板据此展示“加载中 Ns”实时计时与加载完成后的总耗时。
 		slot.loadStartedAt = time.Now()
-		cmd := exec.Command("/bin/sh", "-c", e.Command)
+		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", e.Command) //nolint:gosec // G204: e.Command 来自本地配置文件，属受信任输入
 		if f != nil {
 			cmd.Stdout = f
 			cmd.Stderr = f
@@ -249,7 +274,7 @@ func (s *Scheduler) launchSlot(ctx context.Context, id string) *procSlot {
 		} else {
 			slot.cmd = cmd
 			log.WithCtx(ctx).Infof("[scheduler] %s process started pid=%d log=%v", id, cmd.Process.Pid, f != nil)
-			go s.reap(id, cmd)
+			go s.reap(ctx, id, cmd)
 		}
 	}
 	return slot

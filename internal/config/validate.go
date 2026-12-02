@@ -1,34 +1,31 @@
-// Package config 定义 YAML 配置结构与运行时（legacy）配置。
-// 配置通过 viper 读取文件并解码（mapstructure 标签），解码后应用默认值，
-// 再用 go-playground/validator 做声明式校验，最后做跨字段/业务校验。
 package config
 
 import (
 	"fmt"
 	"net/url"
-	"strings"
 )
 
-// ValidateModelIDs 校验所有已配置的模型 ID（backends.list 的 model 与 scheduling 的
-// coding/background model）互不重复，且不与代理占位 ID llm_proxy 冲突：
-// 具体模型 ID 路由要求"一个模型 ID 唯一对应一个后端/进程"，重复会导致路由歧义。
+// ValidateModelIDs 校验客户端模型 ID 的唯一性：后端 name 是客户端模型 ID（唯一），
+// scheduling 条目 key 是本地进程模型 ID，两者互不重复，且不与代理占位 ID llm_proxy
+// 冲突（请求该 ID 走轮询负载均衡）。model 字段是纯上游细节（发给供应商的实际模型
+// ID，转发时自动改写），多个后端可声明同一 model（同供应商不同 API key），不校验唯一。
 func (c *YAMLConfig) ValidateModelIDs() error {
 	const proxyID = "llama_proxy"
 	seen := make(map[string]string)
 	locate := func(modelID, where string) error {
 		if modelID == proxyID {
-			return fmt.Errorf("%s: 模型 ID %q 与代理占位 ID %s 冲突（%s 保留用于轮询负载均衡）", where, modelID, proxyID, proxyID)
+			return fmt.Errorf("%s: 模型 ID %q: %w", where, modelID, errProxyIDCollision)
 		}
 		if prev, dup := seen[modelID]; dup {
-			return fmt.Errorf("模型 ID %q 重复：同时配置在 %s 与 %s（具体模型路由要求模型 ID 全局唯一）", modelID, prev, where)
+			return fmt.Errorf("%w: %q（同时配置在 %s 与 %s）", errModelIDDup, modelID, prev, where)
 		}
 		seen[modelID] = where
 		return nil
 	}
 	for i := range c.Backends.List {
 		b := &c.Backends.List[i]
-		if m := strings.TrimSpace(b.Model); m != "" {
-			if err := locate(m, "backends.list["+b.Name+"]"); err != nil {
+		if b.Name != "" {
+			if err := locate(b.Name, "backends.list name="+b.Name); err != nil {
 				return err
 			}
 		}
@@ -98,7 +95,7 @@ func (c *YAMLConfig) ValidatePortCollisions() error {
 			// 同卡互斥换入组：运行时永不并行，可共用端口。
 			continue
 		}
-		return fmt.Errorf("监听端口冲突：%s 与 %s 都使用 %s（同时运行的进程争抢同一监听端口）", claim.where, where, origin)
+		return fmt.Errorf("%w: %s 与 %s 都使用 %s", errPortConflict, claim.where, where, origin)
 	}
 	for i := range c.Backends.List {
 		b := &c.Backends.List[i]
@@ -106,11 +103,11 @@ func (c *YAMLConfig) ValidatePortCollisions() error {
 		where := "backends.list[" + b.Name + "]"
 		if origin != "" {
 			if claim, dup := bgSeen[origin]; dup {
-				return fmt.Errorf("监听端口冲突：%s 与 %s 都使用 %s（同时运行的进程争抢同一监听端口）", claim.where, where, origin)
+				return fmt.Errorf("%w: %s 与 %s 都使用 %s", errPortConflict, claim.where, where, origin)
 			}
 		}
 		if prev, dup := codeOrigins[origin]; dup {
-			return fmt.Errorf("监听端口冲突：%s 与 %s 都使用 %s（coding 模型与 backends.list 后端同时运行，争抢同一监听端口）", prev, where, origin)
+			return fmt.Errorf("%w: %s 与 %s 都使用 %s（coding 模型与 backends.list 后端同时运行）", errPortConflict, prev, where, origin)
 		}
 	}
 	return nil

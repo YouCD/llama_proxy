@@ -20,21 +20,34 @@ database:
 
 backends:
   strategy: "wrr"  # wrr, swrr, wr, rr, random
+  # 外部后端包含文件（支持多个；单个文件路径字符串亦可）：每个文件内容为后端条目
+  # 列表（与下方 list 项结构相同），相对路径相对本配置文件所在目录解析。
+  # 按文件顺序合并进 list（内联 list 在前），后端 name 重复即拒绝启动；
+  # 包含文件与主配置一样被监视，变更即热加载。
+  #list_file:
+  #  - "backends/gpu-a.yaml"
+  #  - "backends/gpu-b.yaml"
   list:
-    - name: "gpu-server-1"
+    - name: "gpu-server-1"   # 后端唯一标识 = 客户端模型 ID（请求体 model 填该 name 直连此
+                             # 后端；与 scheduling 条目 key 不重复）
       url: "http://gpu-server-1:8080"
       weight: 50
       enabled: true
-      model: "qwen"          # 该后端实际部署的模型 ID，转发时自动重写请求体的 model 字段
+      model: "qwen"          # 该后端在供应商侧部署的模型 ID，转发时自动重写请求体的 model 字段；
+                             # 多个后端可声明同一 model（同供应商不同 API key）
       api_key: "secret-1"    # 该后端的 API Key，转发时自动注入 Authorization: Bearer <key>
       # tags: ["fast"]       # 可选：加入的路由标签池，routing 规则按 pool 标签选择后端；
                               # 含 "tool_call" 即加入 tool_call 子池
-    - name: "gpu-server-2"
+    - name: "gpu-server-2"   # 客户端模型 ID（同上）
       url: "http://gpu-server-2:8080"
       weight: 30
       enabled: true
-      model: "deepseek"      # 该后端实际部署的模型 ID
-      api_key: "secret-2"    # 该后端的 API Key
+      model: "deepseek"      # 上游模型 ID（纯供应商侧细节，可重复）
+      api_key: "secret-2"
+    # 顺序继承：省略 url / api_key 的条目继承上一条的有效值（第一条必须显式设 url；
+    # 包含文件内部同样继承，但不跨文件）：
+    # - name: "modelscope/qwen3.5-35b-a3b"
+    #   model: "Qwen/Qwen3.5-35B-A3B"   # 继承上一条的 url 与 api_key    # 该后端的 API Key
     - name: "cpu-server"
       url: "http://cpu-server:8080"
       weight: 20
@@ -77,8 +90,8 @@ proxy:
 # 条目以模型 ID 为 key（key 即模型 ID，小写生效）：请求该模型 ID 时切换到对应进程。
 # 同一时刻只有一个本地进程在运行（共享端口）；coding 条目为按需模型（空闲租约到期
 # 切回默认 background），background 条目为常驻模型（启动时加载，就绪后作为动态节点
-# 入代理池参与负载均衡）。coding/background 条目均可多个；多个 background 时必须
-# 指定 default 作为常驻默认。lease/switch/default 为保留 key，不得用作模型 ID。
+# 入代理池参与负载均衡）。coding/background 条目均可多个。
+# lease/switch/models_file/state_file 为保留 key，不得用作模型 ID。
 # 所有模型 ID（backends.list 与 scheduling）必须全局唯一，启动时校验，重复则拒绝启动。
 # 调度器为多进程槽位模式：default 组内的 background 模型并行常驻（空闲时同时服务，
 # 每个成员必须监听不同端口）；coding 请求到来时停止整个 background 组、独占运行
@@ -86,6 +99,14 @@ proxy:
 # 只重启该成员，不影响其他成员。
 #
 #scheduling:
+#  # 外部模型条目包含文件（支持多个；单个文件路径字符串亦可）：每个文件内容为
+#  # 「模型 ID → 进程条目」映射（与下方内联条目结构相同），相对路径相对本配置文件
+#  # 所在目录解析。按文件顺序并入（条目 key 小写生效，与内联一致），模型 ID 重复
+#  # 即拒绝启动；包含文件与主配置一样被监视，变更即热加载。
+#  #lease/switch/models_file/state_file 为保留 key，不得用作模型 ID。
+#  models_file:
+#    - "scheduling/coding.yaml"
+#    - "scheduling/background.yaml"
 #  # 常驻 background 组：两个成员分别绑到两张卡并行常驻。
 #  # GPU 绑定写在 command 里（-dev / CUDA_VISIBLE_DEVICES / --device），gpu 字段
 #  # 只用于调度器做 per-GPU 独占仲裁（见下方 gpu 注释）。

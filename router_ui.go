@@ -55,7 +55,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 // schedulerStatus 返回进程调度器的当前运行状态，供监控面板展示。
 // 多进程组态：models 列出全部 scheduling 模型条目各自的运行状态（running/ready/pid），
 // group 为常驻默认 background 组成员，coding_model 为 coding 态下运行的模型。
-func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleModels(w http.ResponseWriter, _ *http.Request) {
 	type obj struct {
 		ID      string `json:"id"`
 		Object  string `json:"object"`
@@ -75,7 +75,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for i := range yamlCfg.Backends.List {
-			add(yamlCfg.Backends.List[i].Model)
+			add(yamlCfg.Backends.List[i].Name)
 		}
 		if sc := yamlCfg.Scheduling; sc != nil {
 			for id := range sc.Models {

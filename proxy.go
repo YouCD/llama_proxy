@@ -75,7 +75,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	firstCand, trimmedQuery, nextBackend, err := s.selectBackend(w, r, ctx, detectedModel)
 	if err != nil {
 		code := http.StatusBadRequest
-		if se, ok := err.(*statusError); ok {
+		if se, ok := errors.AsType[*statusError](err); ok {
 			code = se.code
 		}
 		httpx.WriteJSON(w, code, map[string]any{"error": err.Error(), "request_id": requestID})
@@ -124,119 +124,22 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		s.scheduler.ModelEnter(schedModel)
 	}
 
-	// 转发请求：当前后端失败（连接错误，或响应体写出前返回非 200 状态码）时自动尝试
-	// 下一个未试过的后端，直到成功或候选耗尽。候选耗尽时把每个后端的请求结果按后端
-	// 分组返回给客户端：全部连接错误时返回 502；最后一次是非 200 响应时沿用该状态码，
-	// 响应体中列出每个后端的状态/响应体或错误。
-	var (
-		cand     = firstCand
-		tried    = map[string]bool{candidateKey(firstCand): true}
-		resp     *http.Response
-		body     []byte
-		reqModel = detectedModel
-		lastErr  error
-		attempts []backendAttempt
-	)
-	for {
-		body = originalBody
-		reqModel = detectedModel
-		if cand.cfg != nil && cand.cfg.Model != "" {
-			if newBody, newModel, rerr := meta.RewriteModel(originalBody, cand.cfg.Model); rerr == nil {
-				body = newBody
-				reqModel = newModel
-			}
-		}
-		log.WithCtx(ctx).Infof("forwarding request: id=%s backend=%s model=%s stream=%v",
-			requestID, cand.url, reqModel, isStreaming)
-
-		target := cand.url + buildProxyPath(cand.url, r.URL.Path)
-		if trimmedQuery != "" {
-			target += "?" + trimmedQuery
-		}
-		outReq, rerr := http.NewRequestWithContext(ctx, r.Method, target, bytes.NewReader(body))
-		if rerr != nil {
-			httpx.WriteJSON(w, http.StatusInternalServerError, map[string]any{"error": rerr.Error()})
-			return
-		}
-		httpx.CopyRequestHeaders(outReq.Header, r.Header)
-		if cand.cfg != nil && cand.cfg.APIKey != "" {
-			outReq.Header.Set("Authorization", "Bearer "+cand.cfg.APIKey)
-		}
-		outReq.Header.Set("X-Proxy-Request-ID", requestID)
-		outReq.ContentLength = int64(len(body))
-
-		// 负载感知：转发前把该节点在途计数 +1（直连与轮询候选都经此计入均衡器）。
-		s.enterNode(nodeOf(cand))
-		resp, err = s.client.Do(outReq)
-		if err != nil {
-			// 本次尝试已结束（无论随后故障转移还是候选耗尽），先注销该节点在途。
-			s.leaveNode(nodeOf(cand))
-			lastErr = err
-			attempts = append(attempts, backendAttempt{
-				Name:  candidateName(cand),
-				URL:   cand.url,
-				Error: err.Error(),
-			})
-			if nb := nextBackend(tried); nb != nil {
-				log.WithCtx(ctx).Infof("backend request failed, failing over: id=%s failed=%s err=%v next=%s",
-					requestID, cand.url, err, nb.url)
-				tried[candidateKey(nb)] = true
-				cand = nb
-				continue
-			}
-			total := float64(time.Since(started).Milliseconds())
-			// 候选耗尽时记录尚未插入（插入在循环之后），此处先补插再收尾；
-			// 每个后端的失败原因按后端分组返回给客户端。
-			s.recordRequest(ctx, requestID, started, r, clientIP, trimmedQuery, isStreaming, cand, reqModel, body)
-			_ = s.store.FinishRequest(requestID, model.RequestRecord{Model: reqModel, StatusCode: 502, ErrorText: lastErr.Error(), TotalMs: total})
-			httpx.WriteJSON(w, http.StatusBadGateway, map[string]any{
-				"error":      "all backends failed",
-				"request_id": requestID,
-				"attempts":   attempts,
-			})
-			return
-		}
-		if resp.StatusCode != http.StatusOK {
-			// 本次尝试已结束（随后故障转移或候选耗尽），先注销该节点在途。
-			s.leaveNode(nodeOf(cand))
-			respBody, truncated := readLimited(resp.Body, maxFailReportBytes)
-			attempts = append(attempts, backendAttempt{
-				Name:       candidateName(cand),
-				URL:        cand.url,
-				StatusCode: resp.StatusCode,
-				Body:       string(respBody),
-				Truncated:  truncated,
-			})
-			if nb := nextBackend(tried); nb != nil {
-				log.WithCtx(ctx).Infof("backend returned %d, failing over: id=%s failed=%s next=%s",
-					resp.StatusCode, requestID, cand.url, nb.url)
-				_ = resp.Body.Close()
-				tried[candidateKey(nb)] = true
-				cand = nb
-				continue
-			}
-			// 所有后端都返回非 200：每个后端的响应内容按后端分组返回，
-			// 状态码沿用最后一个后端的。
-			total := float64(time.Since(started).Milliseconds())
-			s.recordRequest(ctx, requestID, started, r, clientIP, trimmedQuery, isStreaming, cand, reqModel, body)
-			_ = s.store.FinishRequest(requestID, model.RequestRecord{Model: reqModel, StatusCode: resp.StatusCode, TotalMs: total})
-			_ = resp.Body.Close()
-			httpx.WriteJSON(w, resp.StatusCode, map[string]any{
-				"error":      "all backends returned non-200",
-				"request_id": requestID,
-				"attempts":   attempts,
-			})
-			return
-		}
-		// 成功路径：该节点负载保持计入在途，直到响应体回传完毕（defer 注销）。
-		successNode = nodeOf(cand)
-		break
+	resp, cand, reqModel, body, ok := s.forwardWithFailover(ctx, w, r, requestID, clientIP, trimmedQuery, isStreaming, firstCand, nextBackend, originalBody, detectedModel, started)
+	if !ok {
+		return
 	}
-
+	// 成功路径：该节点负载保持计入在途，直到响应体回传完毕（defer 注销）。
+	successNode = nodeOf(cand)
 	s.recordRequest(ctx, requestID, started, r, clientIP, trimmedQuery, isStreaming, cand, reqModel, body)
 
 	defer func() { _ = resp.Body.Close() }()
 
+	s.finishProxySuccess(ctx, w, r, resp, requestID, isStreaming, reqModel, started, inflightEntry, cand, cfg.MaxCaptureBytes)
+}
+
+// finishProxySuccess 成功转发的收尾：复制响应头与状态码、流式/普通拷贝响应体并采样、
+// 保存原始载荷、解析响应元信息、写库并广播请求完成事件。
+func (s *Server) finishProxySuccess(ctx context.Context, w http.ResponseWriter, r *http.Request, resp *http.Response, requestID string, isStreaming bool, reqModel string, started time.Time, inflightEntry *inflightInfo, cand *backendCandidate, maxCaptureBytes int64) {
 	for k, vals := range resp.Header {
 		if httpx.IsHopByHopHeader(k) {
 			continue
@@ -245,13 +148,14 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			w.Header().Add(k, v)
 		}
 	}
-	w.Header().Set("X-Proxy-Request-ID", requestID)
+	w.Header().Set("X-Proxy-Request-Id", requestID)
 	w.WriteHeader(resp.StatusCode)
 
+	var err error
 	var firstByteMs float64
 	var copied int64
 	var chunks int64
-	capturer := meta.NewLimitedBuffer(cfg.MaxCaptureBytes)
+	capturer := meta.NewLimitedBuffer(maxCaptureBytes)
 
 	if isStreamingResponse(resp, isStreaming) {
 		// 流式进度回写：每个 data 块都回调，限频 ~0.8s 广播一次，避免高频 SSE 风暴。
@@ -330,6 +234,123 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		"backend_url":          cand.url,
 		"active_connections":   s.active.Load(),
 	})
+}
+
+// forwardWithFailover 转发请求并自动故障转移：当前后端失败（连接错误，或响应体写出
+// 前返回非 200 状态码）时尝试下一个未试过的后端，直到成功或候选耗尽。候选耗尽时把
+// 每个后端的请求结果按后端分组返回给客户端：全部连接错误时返回 502；最后一次是非
+// 200 响应时沿用该状态码，响应体中列出每个后端的状态/响应体或错误。成功时返回响应
+// 与命中候选；失败（已写入响应）时 ok=false。
+func (s *Server) forwardWithFailover(ctx context.Context, w http.ResponseWriter, r *http.Request, requestID, clientIP, trimmedQuery string, isStreaming bool, firstCand *backendCandidate, nextBackend func(map[string]bool) *backendCandidate, originalBody []byte, initialModel string, started time.Time) (*http.Response, *backendCandidate, string, []byte, bool) {
+	// 转发请求：当前后端失败（连接错误，或响应体写出前返回非 200 状态码）时自动尝试
+	// 下一个未试过的后端，直到成功或候选耗尽。候选耗尽时把每个后端的请求结果按后端
+	// 分组返回给客户端：全部连接错误时返回 502；最后一次是非 200 响应时沿用该状态码，
+	// 响应体中列出每个后端的状态/响应体或错误。
+	var (
+		cand     = firstCand
+		tried    = map[string]bool{candidateKey(firstCand): true}
+		resp     *http.Response
+		body     []byte
+		err      error
+		reqModel string
+		lastErr  error
+		attempts []backendAttempt
+	)
+	for {
+		body = originalBody
+		reqModel = initialModel
+		if cand.cfg != nil && cand.cfg.Model != "" {
+			if newBody, newModel, rerr := meta.RewriteModel(originalBody, cand.cfg.Model); rerr == nil {
+				body = newBody
+				reqModel = newModel
+			}
+		}
+		log.WithCtx(ctx).Infof("forwarding request: id=%s backend=%s model=%s stream=%v",
+			requestID, cand.url, reqModel, isStreaming)
+
+		target := cand.url + buildProxyPath(cand.url, r.URL.Path)
+		if trimmedQuery != "" {
+			target += "?" + trimmedQuery
+		}
+		outReq, rerr := http.NewRequestWithContext(ctx, r.Method, target, bytes.NewReader(body)) //nolint:gosec // G704: 主机部分来自本地配置 backends.list（受信任），客户端只提供路径/查询串
+		if rerr != nil {
+			httpx.WriteJSON(w, http.StatusInternalServerError, map[string]any{"error": rerr.Error()})
+			return nil, nil, "", nil, false
+		}
+		httpx.CopyRequestHeaders(outReq.Header, r.Header)
+		if cand.cfg != nil && cand.cfg.APIKey != "" {
+			outReq.Header.Set("Authorization", "Bearer "+cand.cfg.APIKey)
+		}
+		outReq.Header.Set("X-Proxy-Request-Id", requestID)
+		outReq.ContentLength = int64(len(body))
+
+		// 负载感知：转发前把该节点在途计数 +1（直连与轮询候选都经此计入均衡器）。
+		s.enterNode(nodeOf(cand))
+		// 主机部分来自本地配置 backends.list（受信任），客户端只提供路径/查询串。
+		resp, err = s.client.Do(outReq) //nolint:gosec // G704: 目标 URL 主机部分受信任（见上行）
+		if err != nil {
+			// 本次尝试已结束（无论随后故障转移还是候选耗尽），先注销该节点在途。
+			s.leaveNode(nodeOf(cand))
+			lastErr = err
+			attempts = append(attempts, backendAttempt{
+				Name:  candidateName(cand),
+				URL:   cand.url,
+				Error: err.Error(),
+			})
+			if nb := nextBackend(tried); nb != nil {
+				log.WithCtx(ctx).Infof("backend request failed, failing over: id=%s failed=%s err=%v next=%s",
+					requestID, cand.url, err, nb.url)
+				tried[candidateKey(nb)] = true
+				cand = nb
+				continue
+			}
+			total := float64(time.Since(started).Milliseconds())
+			// 候选耗尽时记录尚未插入（插入在循环之后），此处先补插再收尾；
+			// 每个后端的失败原因按后端分组返回给客户端。
+			s.recordRequest(ctx, requestID, started, r, clientIP, trimmedQuery, isStreaming, cand, reqModel, body)
+			_ = s.store.FinishRequest(requestID, model.RequestRecord{Model: reqModel, StatusCode: 502, ErrorText: lastErr.Error(), TotalMs: total})
+			httpx.WriteJSON(w, http.StatusBadGateway, map[string]any{
+				"error":      "all backends failed",
+				"request_id": requestID,
+				"attempts":   attempts,
+			})
+			return nil, nil, "", nil, false
+		}
+		if resp.StatusCode != http.StatusOK {
+			// 本次尝试已结束（随后故障转移或候选耗尽），先注销该节点在途。
+			s.leaveNode(nodeOf(cand))
+			respBody, truncated := readLimited(resp.Body, maxFailReportBytes)
+			attempts = append(attempts, backendAttempt{
+				Name:       candidateName(cand),
+				URL:        cand.url,
+				StatusCode: resp.StatusCode,
+				Body:       string(respBody),
+				Truncated:  truncated,
+			})
+			if nb := nextBackend(tried); nb != nil {
+				log.WithCtx(ctx).Infof("backend returned %d, failing over: id=%s failed=%s next=%s",
+					resp.StatusCode, requestID, cand.url, nb.url)
+				_ = resp.Body.Close()
+				tried[candidateKey(nb)] = true
+				cand = nb
+				continue
+			}
+			// 所有后端都返回非 200：每个后端的响应内容按后端分组返回，
+			// 状态码沿用最后一个后端的。
+			total := float64(time.Since(started).Milliseconds())
+			s.recordRequest(ctx, requestID, started, r, clientIP, trimmedQuery, isStreaming, cand, reqModel, body)
+			_ = s.store.FinishRequest(requestID, model.RequestRecord{Model: reqModel, StatusCode: resp.StatusCode, TotalMs: total})
+			_ = resp.Body.Close()
+			httpx.WriteJSON(w, resp.StatusCode, map[string]any{
+				"error":      "all backends returned non-200",
+				"request_id": requestID,
+				"attempts":   attempts,
+			})
+			return nil, nil, "", nil, false
+		}
+		// 成功路径：返回响应与命中候选，节点负载注销交给 handleProxy 的 defer。
+		return resp, cand, reqModel, body, true
+	}
 }
 
 func (s *Server) pathMatches(path string, list []string) bool {

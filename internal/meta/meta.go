@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"mime"
 	"net/http"
 	"strconv"
@@ -14,19 +15,20 @@ import (
 )
 
 type LimitedBuffer struct {
-	max int64
-	buf bytes.Buffer
+	limit int64
+	buf   bytes.Buffer
 }
 
-func NewLimitedBuffer(max int64) *LimitedBuffer {
-	return &LimitedBuffer{max: max}
+func NewLimitedBuffer(limit int64) *LimitedBuffer {
+	return &LimitedBuffer{limit: limit}
 }
 
 func (lb *LimitedBuffer) Write(p []byte) (int, error) {
-	if lb.max <= 0 {
-		return lb.buf.Write(p)
+	if lb.limit <= 0 {
+		_, _ = lb.buf.Write(p)
+		return len(p), nil
 	}
-	remaining := lb.max - int64(lb.buf.Len())
+	remaining := lb.limit - int64(lb.buf.Len())
 	if remaining <= 0 {
 		return len(p), nil
 	}
@@ -190,16 +192,14 @@ func parseSSEResponseMeta(body []byte, meta *model.ResponseMeta) {
 	}
 }
 
-func DetectRequestMeta(body []byte) (isStreaming bool, model string) {
+func DetectRequestMeta(body []byte) (bool, string) {
 	var m map[string]any
 	if err := json.Unmarshal(body, &m); err != nil {
 		return false, ""
 	}
-	isStreaming, _ = m["stream"].(bool)
-	if v, ok := m["model"].(string); ok {
-		model = v
-	}
-	return
+	isStreaming, _ := m["stream"].(bool)
+	model, _ := m["model"].(string)
+	return isStreaming, model
 }
 
 // DetectMaxTokens 提取请求体声明的目标 token 数（max_tokens，0 = 未声明），
@@ -222,20 +222,19 @@ func DetectMaxTokens(body []byte) int64 {
 func RewriteModel(body []byte, model string) ([]byte, string, error) {
 	var m map[string]any
 	if err := json.Unmarshal(body, &m); err != nil {
-		return body, "", err
+		return body, "", fmt.Errorf("unmarshal request body for model rewrite: %w", err)
 	}
 	m["model"] = model
 	newBody, err := json.Marshal(m)
 	if err != nil {
-		return body, "", err
+		return body, "", fmt.Errorf("marshal rewritten request body: %w", err)
 	}
 	return newBody, model, nil
 }
 
 func ParsePrometheusText(text string) map[string]float64 {
 	out := make(map[string]float64)
-	lines := strings.Split(text, "\n")
-	for _, line := range lines {
+	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -254,7 +253,7 @@ func ParsePrometheusText(text string) map[string]float64 {
 	return out
 }
 
-// normalizeCacheHit 在历史数据未记录缓存命中率时按 token 数补齐。
+// NormalizeCacheHit 在历史数据未记录缓存命中率时按 token 数补齐。
 func NormalizeCacheHit(rec *model.RequestRecord) {
 	if rec.CacheHitPct == 0 && rec.PromptTokens > 0 && rec.CachedPromptTokens > 0 {
 		rec.CacheHitPct = float64(rec.CachedPromptTokens) / float64(rec.PromptTokens) * 100

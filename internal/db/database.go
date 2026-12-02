@@ -2,6 +2,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -28,9 +29,12 @@ type Database = *gorm.DB
 func CloseDatabase(db Database) error {
 	sqlDB, err := db.DB()
 	if err != nil {
-		return err
+		return fmt.Errorf("get underlying sql database: %w", err)
 	}
-	return sqlDB.Close()
+	if err := sqlDB.Close(); err != nil {
+		return fmt.Errorf("close database: %w", err)
+	}
+	return nil
 }
 
 // IsPostgresDB 判断 GORM 句柄底层是否为 PostgreSQL。
@@ -45,9 +49,17 @@ func NewDatabase(cfg config.DatabaseConfig, dataDir, logLevel string) (Database,
 	case "sqlite", "":
 		return newSQLiteDatabase(cfg.SQLite, dataDir, logLevel)
 	default:
-		return nil, fmt.Errorf("unsupported database type: %s", cfg.Type)
+		return nil, fmt.Errorf("%w: %s", errUnsupportedDBType, cfg.Type)
 	}
 }
+
+// 静态错误：动态上下文经 %w 包装附加。
+var (
+	errUnsupportedDBType = errors.New("unsupported database type")
+	errMissingPGDSN      = errors.New("postgresql DSN is required")
+	errMissingPGDBName   = errors.New("cannot determine database name from DSN (missing dbname)")
+	errInvalidDSNField   = errors.New("invalid dsn field")
+)
 
 func newSQLiteDatabase(cfg config.SQLiteConfig, dataDir, logLevel string) (Database, error) {
 	dbPath := cfg.Path
@@ -75,7 +87,7 @@ func newSQLiteDatabase(cfg config.SQLiteConfig, dataDir, logLevel string) (Datab
 	sqlDB.SetMaxIdleConns(4)
 	sqlDB.SetConnMaxLifetime(0)
 
-	if err := sqlDB.Ping(); err != nil {
+	if err := sqlDB.PingContext(context.Background()); err != nil {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
@@ -85,7 +97,7 @@ func newSQLiteDatabase(cfg config.SQLiteConfig, dataDir, logLevel string) (Datab
 
 func newPostgreSQLDatabase(cfg config.PostgreSQLConfig) (Database, error) {
 	if cfg.DSN == "" {
-		return nil, fmt.Errorf("postgresql DSN is required")
+		return nil, errMissingPGDSN
 	}
 
 	if err := ensurePostgresDatabase(cfg.DSN); err != nil {
@@ -107,7 +119,7 @@ func newPostgreSQLDatabase(cfg config.PostgreSQLConfig) (Database, error) {
 	sqlDB.SetMaxIdleConns(cfg.MaxIdleConns)
 	sqlDB.SetConnMaxLifetime(time.Duration(cfg.ConnMaxLifetime) * time.Second)
 
-	if err := sqlDB.Ping(); err != nil {
+	if err := sqlDB.PingContext(context.Background()); err != nil {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("ping postgresql: %w", err)
 	}
@@ -123,7 +135,7 @@ func ensurePostgresDatabase(dsn string) error {
 	if err != nil {
 		return fmt.Errorf("open postgresql: %w", err)
 	}
-	probeErr := probe.Ping()
+	probeErr := probe.PingContext(context.Background())
 	_ = probe.Close()
 	if probeErr == nil {
 		return nil
@@ -137,7 +149,7 @@ func ensurePostgresDatabase(dsn string) error {
 		return fmt.Errorf("parse postgresql dsn: %w", err)
 	}
 	if dbname == "" {
-		return fmt.Errorf("cannot determine database name from DSN (missing dbname)")
+		return errMissingPGDBName
 	}
 
 	adminDSN, err := pgAdminDSN(dsn)
@@ -149,12 +161,12 @@ func ensurePostgresDatabase(dsn string) error {
 		return fmt.Errorf("open postgresql admin connection: %w", err)
 	}
 	defer func() { _ = admin.Close() }()
-	if err := admin.Ping(); err != nil {
+	if err := admin.PingContext(context.Background()); err != nil {
 		return fmt.Errorf("cannot connect to postgres maintenance database for auto-create: %w", err)
 	}
 
 	quoted := `"` + strings.ReplaceAll(dbname, `"`, `""`) + `"`
-	if _, err := admin.Exec(`CREATE DATABASE ` + quoted); err != nil {
+	if _, err := admin.ExecContext(context.Background(), `CREATE DATABASE `+quoted); err != nil {
 		return fmt.Errorf("auto-create database %s: %w", quoted, err)
 	}
 	return nil
@@ -199,7 +211,7 @@ func pgAdminDSN(dsn string) (string, error) {
 func postgresURLToKV(dsn string) (string, error) {
 	u, err := url.Parse(dsn)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("parse postgres dsn: %w", err)
 	}
 	kv := make(map[string]string)
 	if u.Host != "" {
@@ -247,12 +259,12 @@ func parsePostgresKV(dsn string) (map[string]string, error) {
 
 	kv := make(map[string]string)
 	for _, field := range splitDSNFields(dsn) {
-		idx := strings.IndexByte(field, '=')
-		if idx < 0 {
-			return nil, fmt.Errorf("invalid dsn field %q", field)
+		key, val, ok := strings.Cut(field, "=")
+		if !ok {
+			return nil, fmt.Errorf("%w: %q", errInvalidDSNField, field)
 		}
-		key := strings.TrimSpace(field[:idx])
-		val := strings.TrimSpace(field[idx+1:])
+		key = strings.TrimSpace(key)
+		val = strings.TrimSpace(val)
 		if len(val) >= 2 && val[0] == '\'' && val[len(val)-1] == '\'' {
 			val = val[1 : len(val)-1]
 			val = strings.ReplaceAll(val, "''", "'")
@@ -293,8 +305,7 @@ func isMissingDatabaseError(err error) bool {
 	if err == nil {
 		return false
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		return pgErr.Code == "3D000" || pgErr.Code == "42P01"
 	}
 	msg := strings.ToLower(err.Error())
@@ -415,7 +426,7 @@ func InitDB(db Database, dbType string) error {
 // RetryWrite 对 SQLite/Postgres 的 busy/deadlock 类错误做有限次退避重试。
 func RetryWrite(op func() error) error {
 	var err error
-	for attempt := 0; attempt < 5; attempt++ {
+	for attempt := range 5 {
 		if err = op(); err == nil {
 			return nil
 		}

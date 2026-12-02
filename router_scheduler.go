@@ -11,6 +11,7 @@ import (
 
 	"llama_proxy/internal/config"
 	"llama_proxy/internal/httpx"
+	"llama_proxy/internal/scheduler"
 )
 
 func (s *Server) apiScheduler(c *gin.Context) {
@@ -77,74 +78,38 @@ func (s *Server) apiSchedulerSwitch(c *gin.Context) {
 	httpx.WriteJSON(c.Writer, http.StatusAccepted, map[string]any{"status": "switching", "model": modelID})
 }
 
-// apiRequest 处理 GET（详情）/ DELETE（删除）/_proxy/request/{id}，方法分派与旧版一致。
-func (s *Server) schedulerStatus() map[string]any {
-	if s.scheduler == nil {
-		return map[string]any{"enabled": false}
-	}
-	snap := s.scheduler.Snapshot()
-
-	// 整体就绪：coding 态下要求当前 coding 进程就绪；background 组态下要求组内
-	// 全部成员就绪。
-	allReady := false
-	mode := ""
+// schedulerReadiness 计算整体运行模式与就绪状态：coding 态下要求当前 coding 进程
+// 就绪；background 组态下要求组内全部成员就绪。
+//
+// 只要求常驻组内参与代理池的成员就绪：
+//   - no_pool 专用模型（含计划内休眠）不参与代理池流量；
+//   - sleeping 成员是被调度器停掉的（闲置休眠，或被同卡换入的其他模型驱逐），
+//     属计划内状态、不是加载中。两者若计入，面板会永久停在“加载中”。
+func schedulerReadiness(snap scheduler.Snapshot) (string, bool) {
 	for _, st := range snap.Models {
 		if st.Running && st.Mode == "coding" {
-			mode = "coding"
-			if st.ID == snap.CodingModel {
-				allReady = st.Ready
-			}
-			break
+			return "coding", st.ID == snap.CodingModel && st.Ready
 		}
 	}
-	if mode != "coding" && len(snap.Group) > 0 {
-		mode = "background"
-		// 只要求常驻组内参与代理池的成员就绪：
-		//   - no_pool 专用模型（含计划内休眠）不参与代理池流量；
-		//   - sleeping 成员是被调度器停掉的（闲置休眠，或被同卡换入的其他模型驱逐），
-		//     属计划内状态、不是加载中。两者若计入，面板会永久停在“加载中”。
-		allReady = true
+	if len(snap.Group) > 0 {
 		for _, st := range snap.Models {
 			if st.InGroup && !st.NoPool && !st.Sleeping && !st.Ready {
-				allReady = false
-				break
+				return "background", false
 			}
 		}
+		return "background", true
 	}
+	return "", false
+}
 
-	status := map[string]any{
-		"enabled":        true,
-		"mode":           mode,
-		"ready":          allReady,
-		"coding_active":  s.scheduler.IsCodingActive(),
-		"coding_model":   snap.CodingModel,
-		"group":          snap.Group,
-		"last_coding_at": nil,
-	}
-	if snap.SwitchTarget != "" {
-		status["switch_target"] = snap.SwitchTarget
-	}
-	if !snap.LastCodingAt.IsZero() {
-		status["last_coding_at"] = snap.LastCodingAt.UTC()
-		status["lease_seconds"] = int(snap.Lease.Seconds())
-		idleSeconds := int(time.Since(snap.LastCodingAt).Seconds())
-		status["idle_seconds"] = idleSeconds
-		remaining := snap.Lease - time.Since(snap.LastCodingAt)
-		if remaining > 0 {
-			status["lease_remaining_seconds"] = int(remaining.Seconds())
-		} else {
-			status["lease_remaining_seconds"] = 0
-		}
-	}
-
-	// 面板模型列表：Snapshot 已按字典序列出全部 scheduling 条目及运行时状态，
-	// active 表示当前已就绪且可直连（组态下的就绪组成员 / coding 态下的 coding 进程）。
+// schedulerModelItems 把调度快照的模型条目转为面板列表项。
+// active 表示当前已就绪且可直连——coding 进程须为当前 coding 模型；background 须
+// 处于可服务状态：coding 态下幸存的模型（resident 或纯 CPU，后者不占显存、切换
+// 不停）仍在线，声明了 gpu 的非 resident 成员在 coding 态全部停止（含按需加载的
+// 成员）。
+func schedulerModelItems(snap scheduler.Snapshot) []map[string]any {
 	models := make([]map[string]any, 0, len(snap.Models))
 	for _, st := range snap.Models {
-		// active：当前已就绪且可直连——coding 进程须为当前 coding 模型；
-		// background 须处于可服务状态：coding 态下幸存的模型（resident 或纯 CPU，
-		// 后者不占显存、切换不停）仍在线，声明了 gpu 的非 resident 成员在 coding 态
-		// 全部停止（含按需加载的成员）。
 		active := st.Ready && ((st.Mode == "coding" && snap.CodingModel == st.ID) ||
 			(st.Mode == "background" && (st.Resident || st.GPU == "" || snap.CodingModel == "")))
 		m := map[string]any{
@@ -177,7 +142,44 @@ func (s *Server) schedulerStatus() map[string]any {
 		}
 		models = append(models, m)
 	}
-	status["models"] = models
+	return models
+}
+
+// apiRequest 处理 GET（详情）/ DELETE（删除）/_proxy/request/{id}，方法分派与旧版一致。
+func (s *Server) schedulerStatus() map[string]any {
+	if s.scheduler == nil {
+		return map[string]any{"enabled": false}
+	}
+	snap := s.scheduler.Snapshot()
+	mode, allReady := schedulerReadiness(snap)
+
+	status := map[string]any{
+		"enabled":        true,
+		"mode":           mode,
+		"ready":          allReady,
+		"coding_active":  s.scheduler.IsCodingActive(),
+		"coding_model":   snap.CodingModel,
+		"group":          snap.Group,
+		"last_coding_at": nil,
+	}
+	if snap.SwitchTarget != "" {
+		status["switch_target"] = snap.SwitchTarget
+	}
+	if !snap.LastCodingAt.IsZero() {
+		status["last_coding_at"] = snap.LastCodingAt.UTC()
+		status["lease_seconds"] = int(snap.Lease.Seconds())
+		idleSeconds := int(time.Since(snap.LastCodingAt).Seconds())
+		status["idle_seconds"] = idleSeconds
+		remaining := snap.Lease - time.Since(snap.LastCodingAt)
+		if remaining > 0 {
+			status["lease_remaining_seconds"] = int(remaining.Seconds())
+		} else {
+			status["lease_remaining_seconds"] = 0
+		}
+	}
+
+	// 面板模型列表：Snapshot 已按字典序列出全部 scheduling 条目及运行时状态。
+	status["models"] = schedulerModelItems(snap)
 
 	s.schedMu.RLock()
 	events := append([]map[string]any(nil), s.schedEvents...)
@@ -187,6 +189,7 @@ func (s *Server) schedulerStatus() map[string]any {
 }
 
 // handleModels 让路由器自身应答 OpenAI 兼容的 GET /v1/models。
-// 返回占位模型 llm_proxy（轮询模型列表）与所有已配置的具体模型 ID（backends.list
-// 与本地调度进程）：请求 llm_proxy 走负载均衡，请求具体模型 ID 直连对应后端/进程。
+// 返回占位模型 llm_proxy（轮询模型列表）、所有后端的 name（客户端模型 ID）与本地
+// 调度模型条目 key：请求 llm_proxy 走负载均衡，请求后端 name 直连该后端（model 字段
+// 自动改写为上游模型 ID），请求调度条目 key 直连本地调度进程。
 // 不转发到后端，也不记录。

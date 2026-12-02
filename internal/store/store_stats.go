@@ -1,7 +1,7 @@
-// Package store 封装请求持久化、原始报文存储与统计查询。
 package store
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -76,7 +76,7 @@ func (st *Store) GetStats(f model.RequestFilter) (map[string]any, error) {
 		&errorsCount,
 		&streamCount,
 	); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("scan stats: %w", err)
 	}
 	row = st.db.Raw(`SELECT
 		COUNT(*),
@@ -87,7 +87,7 @@ func (st *Store) GetStats(f model.RequestFilter) (map[string]any, error) {
 		FROM requests`).Row()
 	if err := row.Scan(&lifetimeRequests, &lifetimePromptTokens, &lifetimeCachedTokens,
 		&lifetimeCompletionTokens, &lifetimeTokens); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("scan lifetime stats: %w", err)
 	}
 
 	cacheHitPct := 0.0
@@ -200,7 +200,7 @@ func (st *Store) GetStatsByBackend(f model.RequestFilter) ([]map[string]any, err
 
 	rows, err := st.db.Raw(query, filterTimeArg(from, st.isPostgres), filterTimeArg(to, st.isPostgres)).Rows()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query backend stats: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -218,7 +218,7 @@ func (st *Store) GetStatsByBackend(f model.RequestFilter) ([]map[string]any, err
 		var streamCount int64
 		if err := rows.Scan(&backend, &count, &promptTokens, &cachedTokens, &completionTokens, &totalTokens,
 			&avgTotalMs, &avgFirstByteMs, &errorsCount, &streamCount); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scan backend stats row: %w", err)
 		}
 		errorRate := 0.0
 		if count > 0 {
@@ -238,7 +238,10 @@ func (st *Store) GetStatsByBackend(f model.RequestFilter) ([]map[string]any, err
 			"streaming_requests":   streamCount,
 		})
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate backend stats: %w", err)
+	}
+	return out, nil
 }
 
 // GetBackendTopModels 返回时间窗口内每个后端按请求数降序的前 maxPerBackend 个模型 ID。
@@ -256,7 +259,7 @@ func (st *Store) GetBackendTopModels(f model.RequestFilter, maxPerBackend int) (
 
 	rows, err := st.db.Raw(query, filterTimeArg(from, st.isPostgres), filterTimeArg(to, st.isPostgres)).Rows()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query backend top models: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -270,7 +273,7 @@ func (st *Store) GetBackendTopModels(f model.RequestFilter, maxPerBackend int) (
 		var backend, m string
 		var count int64
 		if err := rows.Scan(&backend, &m, &count); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scan backend top models row: %w", err)
 		}
 		if _, ok := byBackend[backend]; !ok {
 			order = append(order, backend)
@@ -278,7 +281,7 @@ func (st *Store) GetBackendTopModels(f model.RequestFilter, maxPerBackend int) (
 		byBackend[backend] = append(byBackend[backend], entry{model: m, count: count})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("iterate backend top models: %w", err)
 	}
 
 	out := make(map[string][]string, len(byBackend))
@@ -344,7 +347,7 @@ func (st *Store) GetDailyStats(days int, f model.RequestFilter) ([]map[string]an
 
 	rows, err := st.db.Raw(query, args...).Rows()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query daily stats: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -355,7 +358,7 @@ func (st *Store) GetDailyStats(days int, f model.RequestFilter) ([]map[string]an
 		var avgFirstByteMs float64
 		if err := rows.Scan(&date, &count, &promptTok, &cachedTok, &completionTok, &totalTok,
 			&okCount, &err4xx, &err5xx, &avgFirstByteMs); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scan daily stats row: %w", err)
 		}
 		out = append(out, map[string]any{
 			"date":                 date,
@@ -371,7 +374,7 @@ func (st *Store) GetDailyStats(days int, f model.RequestFilter) ([]map[string]an
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("iterate daily stats: %w", err)
 	}
 	return out, nil
 }
@@ -422,7 +425,7 @@ func (st *Store) GetMinuteStats(minutes int, f model.RequestFilter) ([]map[strin
 
 	rows, err := st.db.Raw(query, args...).Rows()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query minute stats: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -433,17 +436,17 @@ func (st *Store) GetMinuteStats(minutes int, f model.RequestFilter) ([]map[strin
 		var avgFirstByteMs float64
 		if err := rows.Scan(&minute, &count, &promptTok, &cachedTok, &completionTok,
 			&totalTok, &avgFirstByteMs, &okCount, &err4xx, &err5xx); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scan minute stats row: %w", err)
 		}
 		buckets[minute] = []any{count, promptTok, cachedTok, completionTok, totalTok, avgFirstByteMs, okCount, err4xx, err5xx}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("iterate minute stats: %w", err)
 	}
 
 	// 补零：窗口内每个分钟桶都要有一行，无数据的分钟输出 0。
 	out := make([]map[string]any, 0, minutes)
-	for i := 0; i < minutes; i++ {
+	for i := range minutes {
 		key := start.Add(time.Duration(i) * time.Minute).Format("2006-01-02 15:04")
 		vals, ok := buckets[key]
 		if !ok {
@@ -490,7 +493,7 @@ func (st *Store) tokenBreakdownByModel(f model.RequestFilter) []map[string]any {
 
 	rows, err := st.db.Raw(query, args...).Rows()
 	if err != nil {
-		return []map[string]any{}
+		return []map[string]any{} // 查询失败返回空列表，不影响主统计返回
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -499,7 +502,7 @@ func (st *Store) tokenBreakdownByModel(f model.RequestFilter) []map[string]any {
 		var modelName string
 		var promptTok, cachedTok, completionTok int64
 		if err := rows.Scan(&modelName, &promptTok, &cachedTok, &completionTok); err != nil {
-			return []map[string]any{}
+			return []map[string]any{} // 同上：扫描失败返回空列表
 		}
 		hitPct := 0.0
 		if promptTok > 0 {
@@ -514,6 +517,9 @@ func (st *Store) tokenBreakdownByModel(f model.RequestFilter) []map[string]any {
 			"total_tokens":      promptTok + completionTok,
 			"cache_hit_pct":     hitPct,
 		})
+	}
+	if err := rows.Err(); err != nil {
+		return []map[string]any{} // 同上：迭代错误返回空列表
 	}
 	return out
 }
