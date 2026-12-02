@@ -1,0 +1,243 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestLoadYAMLConfigScheduling(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	content := `
+server:
+  listen_addr: ":9091"
+database:
+  type: "sqlite"
+  sqlite:
+    path: "proxy.db"
+backends:
+  list:
+    - name: "ext"
+      url: "http://ext:8080"
+      enabled: true
+proxy: {}
+scheduling:
+  qwen3.8:
+    mode: coding
+    command: "llama-server -m coding.gguf --port 8080"
+    readiness_url: "http://127.0.0.1:8080"
+  qwen3.6:
+    mode: background
+    command: "llama-server -m bg.gguf --port 8080"
+    readiness_url: "http://127.0.0.1:8080"
+    autostart: true
+    weight: 3
+    tags: ["tool_call"]
+  lease:
+    coding_idle_timeout: 45m
+  switch:
+    drain_timeout: 15s
+    kill_timeout: 20s
+    startup_timeout: 200s
+`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load yaml config: %v", err)
+	}
+
+	if !cfg.HasScheduling() {
+		t.Fatal("hasScheduling should be true")
+	}
+	coding := cfg.Scheduling.Entry("qwen3.8")
+	if coding == nil || coding.Mode != ModeCoding || coding.Command != "llama-server -m coding.gguf --port 8080" {
+		t.Fatalf("coding entry=%+v", coding)
+	}
+	bg := cfg.Scheduling.Entry("qwen3.6")
+	if bg == nil || bg.Mode != ModeBackground || bg.ReadinessURL != "http://127.0.0.1:8080" || bg.Weight != 3 || !bg.EffectiveTags()["tool_call"] {
+		t.Fatalf("background entry=%+v", bg)
+	}
+	group := cfg.Scheduling.DefaultBackgroundGroup()
+	if len(group) != 1 || group[0] != "qwen3.6" {
+		t.Fatalf("autostart group=%v, want [qwen3.6]", group)
+	}
+	if cfg.Scheduling.Lease.CodingIdleTimeout != 45*time.Minute {
+		t.Fatalf("idle timeout=%v", cfg.Scheduling.Lease.CodingIdleTimeout)
+	}
+	if cfg.Scheduling.Switch.DrainTimeout != 15*time.Second || cfg.Scheduling.Switch.KillTimeout != 20*time.Second || cfg.Scheduling.Switch.StartupTimeout != 200*time.Second {
+		t.Fatalf("switch=%+v", cfg.Scheduling.Switch)
+	}
+}
+
+func TestLoadYAMLConfigNoSchedulingDefaults(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	content := "server: {}\ndatabase: {}\nbackends: {}\nproxy: {}\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load yaml config: %v", err)
+	}
+	if cfg.HasScheduling() {
+		t.Fatal("hasScheduling should be false without scheduling config")
+	}
+	if cfg.Scheduling != nil {
+		t.Fatal("scheduling should be nil without scheduling config")
+	}
+}
+
+func TestLoadYAMLConfigSchedulingDefaults(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	content := `
+server: {}
+database: {}
+backends: {}
+proxy: {}
+scheduling:
+  coding-model:
+    mode: coding
+    command: "llama-server -m coding.gguf"
+    readiness_url: "http://127.0.0.1:8080"
+  bg-model:
+    mode: background
+    command: "llama-server -m bg.gguf"
+    readiness_url: "http://127.0.0.1:8080"
+`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load yaml config: %v", err)
+	}
+	if !cfg.HasScheduling() {
+		t.Fatal("hasScheduling should be true")
+	}
+	if cfg.Scheduling.Entry("coding-model") == nil || cfg.Scheduling.Entry("bg-model") == nil {
+		t.Fatalf("entries=%v", cfg.Scheduling.Models)
+	}
+	if e := cfg.Scheduling.Entry("bg-model"); e.Weight != 1 {
+		t.Fatalf("default weight=%d, want 1", e.Weight)
+	}
+	if cfg.Scheduling.Lease.CodingIdleTimeout != 30*time.Minute {
+		t.Fatalf("default idle timeout=%v", cfg.Scheduling.Lease.CodingIdleTimeout)
+	}
+	if cfg.Scheduling.Switch.DrainTimeout != 10*time.Second || cfg.Scheduling.Switch.KillTimeout != 10*time.Second || cfg.Scheduling.Switch.StartupTimeout != 120*time.Second {
+		t.Fatalf("default switch=%+v", cfg.Scheduling.Switch)
+	}
+}
+
+// TestLoadYAMLConfigSchedulingIncludes 验证 scheduling.models_file 多文件包含：
+// 与内联条目合并、条目 key 小写化、GPU 归一化、保留 key 拒绝。
+func TestLoadYAMLConfigSchedulingIncludes(t *testing.T) {
+	dir := t.TempDir()
+	writeInclude(t, dir, "models/coding.yaml", `Qwen3.8-Test:
+  mode: coding
+  command: "/bin/llama-server -m /x.gguf"
+  readiness_url: "http://127.0.0.1:8080/v1/models"
+`)
+	writeInclude(t, dir, "models/background.yaml", `bg-model:
+  mode: background
+  command: "/bin/llama-server -m /y.gguf"
+  readiness_url: "http://127.0.0.1:8081/v1/models"
+  autostart: true
+  gpu: cuda1
+`)
+	path := writeInline(t, dir, `scheduling:
+  inline-model:
+    mode: background
+    command: "/bin/llama-server -m /z.gguf"
+    readiness_url: "http://127.0.0.1:8082/v1/models"
+  models_file:
+    - "models/coding.yaml"
+    - "models/background.yaml"
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(cfg.Scheduling.Models) != 3 {
+		t.Fatalf("models=%d, want 3", len(cfg.Scheduling.Models))
+	}
+	// 包含文件条目 key 小写化（与内联条目一致）。
+	c, ok := cfg.Scheduling.Models["qwen3.8-test"]
+	if !ok || c.Mode != "coding" {
+		t.Fatalf("qwen3.8-test missing or mode=%v", c.Mode)
+	}
+	// GPU 声明归一化为大写。
+	bg := cfg.Scheduling.Models["bg-model"]
+	if bg.GPU != "CUDA1" || !bg.Autostart {
+		t.Fatalf("bg-model=%+v", bg)
+	}
+	if !cfg.HasScheduling() {
+		t.Fatal("HasScheduling should be true")
+	}
+	// 启动集只含内联之外的 autostart 成员。
+	group := cfg.Scheduling.DefaultBackgroundGroup()
+	if len(group) != 1 || group[0] != "bg-model" {
+		t.Fatalf("default group=%v", group)
+	}
+	// 包含文件登记。
+	ext := cfg.ExternalFiles()
+	if len(ext) != 2 || ext[0] != filepath.Join(dir, "models/coding.yaml") || ext[1] != filepath.Join(dir, "models/background.yaml") {
+		t.Fatalf("external files=%v", ext)
+	}
+}
+
+func TestLoadYAMLConfigSchedulingIncludeErrors(t *testing.T) {
+	dir := t.TempDir()
+	valid := `  mode: background
+  command: "/bin/llama-server -m /x.gguf"
+  readiness_url: "http://127.0.0.1:8080/v1/models"
+`
+	// 文件缺失。
+	if _, err := Load(writeInline(t, dir, "scheduling:\n  models_file:\n    - \"missing.yaml\"\n")); err == nil {
+		t.Fatal("expected error for missing include file")
+	}
+	// 文件内容不是映射。
+	writeInclude(t, dir, "notmap.yaml", "- a\n- b\n")
+	if _, err := Load(writeInline(t, dir, "scheduling:\n  models_file:\n    - \"notmap.yaml\"\n")); err == nil {
+		t.Fatal("expected error for non-map include file")
+	}
+	// 保留 key 误用。
+	writeInclude(t, dir, "reserved.yaml", "lease:\n"+valid)
+	if _, err := Load(writeInline(t, dir, "scheduling:\n  models_file:\n    - \"reserved.yaml\"\n")); err == nil {
+		t.Fatal("expected error for reserved key in include file")
+	}
+	// 与内联条目模型 ID 重复（大小写不敏感）。
+	writeInclude(t, dir, "dupid.yaml", "Inline-Model:\n"+valid)
+	if _, err := Load(writeInline(t, dir, "scheduling:\n  inline-model:\n"+valid+"\n  models_file:\n    - \"dupid.yaml\"\n")); err == nil {
+		t.Fatal("expected error for duplicate model id (case-insensitive)")
+	}
+}
+
+// TestLoadYAMLConfigStateFile 回归：scheduling.state_file 是保留 key，
+// 配置后不得被误当作模型条目解码。
+func TestLoadYAMLConfigStateFile(t *testing.T) {
+	dir := t.TempDir()
+	path := writeInline(t, dir, `scheduling:
+  m1:
+    mode: background
+    command: "/bin/llama-server -m /x.gguf"
+    readiness_url: "http://127.0.0.1:8080/v1/models"
+  state_file: "./data/scheduler.state.json"
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Scheduling.StateFile != "./data/scheduler.state.json" {
+		t.Fatalf("state_file=%q", cfg.Scheduling.StateFile)
+	}
+	if len(cfg.Scheduling.Models) != 1 {
+		t.Fatalf("models=%d, want 1", len(cfg.Scheduling.Models))
+	}
+}
