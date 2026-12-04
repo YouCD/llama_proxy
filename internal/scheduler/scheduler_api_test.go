@@ -67,7 +67,8 @@ func TestLocalNodes(t *testing.T) {
 
 func TestProcessLogFileCaptured(t *testing.T) {
 	dir := t.TempDir()
-	logPath := filepath.Join(dir, "coding.log")
+	// 日志默认写到 <LogDir>/<模型ID>.log。
+	logPath := filepath.Join(dir, "log-model.log")
 
 	cfg := &config.SchedulingConfig{
 		Models: map[string]config.ProcessConfig{
@@ -75,7 +76,7 @@ func TestProcessLogFileCaptured(t *testing.T) {
 				Mode:         config.ModeBackground,
 				Command:      "printf 'hello-stdout\\n' && printf 'hello-stderr\\n' >&2",
 				ReadinessURL: readinessURLFor(freePort(t)),
-				LogFile:      logPath,
+				LogDir:       dir,
 			},
 		},
 	}
@@ -110,6 +111,36 @@ func TestOpenProcessLogEmpty(t *testing.T) {
 	}
 	if f != nil {
 		t.Fatal("expected nil file for empty log path")
+	}
+}
+
+// TestProcessLogPath 验证日志路径默认规则：<LogDir>/<模型ID>.log；LogDir 为空
+//（含纯空白）时返回空串（按“无日志”处理）。
+func TestProcessLogPath(t *testing.T) {
+	if got := processLogPath("./data/logs", "inkling-2-mini"); got != filepath.Join("./data/logs", "inkling-2-mini.log") {
+		t.Fatalf("processLogPath = %q", got)
+	}
+	if got := processLogPath("  ", "inkling-2-mini"); got != "" {
+		t.Fatalf("blank log dir: want empty path, got %q", got)
+	}
+	if got := processLogPath("", "x"); got != "" {
+		t.Fatalf("empty log dir: want empty path, got %q", got)
+	}
+}
+
+// TestEntryLogDir 验证有效日志目录解析：条目级优先，回退全局，均空则无日志。
+func TestEntryLogDir(t *testing.T) {
+	if got := entryLogDir("./global", "./entry"); got != "./entry" {
+		t.Fatalf("entry override: want ./entry, got %q", got)
+	}
+	if got := entryLogDir("./global", ""); got != "./global" {
+		t.Fatalf("global fallback: want ./global, got %q", got)
+	}
+	if got := entryLogDir("./global", "  "); got != "./global" {
+		t.Fatalf("blank entry fallback: want ./global, got %q", got)
+	}
+	if got := entryLogDir("", ""); got != "" {
+		t.Fatalf("both empty: want empty, got %q", got)
 	}
 }
 

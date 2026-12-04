@@ -54,6 +54,9 @@ type SchedulingConfig struct {
 	// 相对路径相对主配置文件所在目录解析。每个文件内容为「模型 ID → 进程条目」映射
 	// （与 scheduling 内联条目结构相同），按文件顺序并入 Models，模型 ID 重复即报错。
 	ModelsFile []string `mapstructure:"models_file"`
+	// LogDir 是全部模型进程日志的全局默认目录：日志文件写到 <LogDir>/<模型ID>.log，
+	// 条目级 ProcessConfig.LogDir 非空时覆盖此全局值。留空则日志输出丢弃。
+	LogDir string `mapstructure:"log_dir"`
 }
 
 // ProcessConfig 描述一个本地模型进程的启动配置。
@@ -74,8 +77,11 @@ type ProcessConfig struct {
 	Model string `mapstructure:"model"`
 	// APIKey 是模型进程自身的 API Key（对应 llama-server 的 --api-key）。
 	// 非空时：就绪探测与代理转发均使用 Authorization: Bearer <key>，客户端 key 与后端 key 隔离。
-	APIKey  string `mapstructure:"api_key"`
-	LogFile string `mapstructure:"log_file"`
+	APIKey string `mapstructure:"api_key"`
+	// LogDir 是该模型进程 stdout/stderr 日志的存放目录（覆盖全局 scheduling.log_dir）：
+	// 日志文件写到 <LogDir>/<模型ID>.log（模型 ID 即条目 key）。留空时回退全局
+	// scheduling.log_dir；两者都为空则进程输出丢弃。
+	LogDir string `mapstructure:"log_dir"`
 	// Weight 仅对 background 生效：该模型作为后端节点加入代理池（与 backends.list
 	// 一起负载均衡）时的权重，未配置按 1 处理。
 	Weight int `mapstructure:"weight" validate:"gte=1"`
@@ -187,10 +193,10 @@ type SwitchConfig struct {
 	StartupTimeout time.Duration `mapstructure:"startup_timeout"`
 }
 
-// schedulingReservedKeys 是 scheduling 下的保留子 key（全局时序配置与外部包含文件
-// 声明），不得用作模型 ID。state_file 同理：它是调度器状态文件路径，不是模型条目，
+// schedulingReservedKeys 是 scheduling 下的保留子 key（全局时序配置、全局日志目录与
+// 外部包含文件声明），不得用作模型 ID。state_file/log_dir 同理：它们不是模型条目，
 // 若不保留会被当作模型条目解码而报错。
-var schedulingReservedKeys = map[string]bool{"lease": true, "switch": true, "models_file": true, "state_file": true}
+var schedulingReservedKeys = map[string]bool{"lease": true, "switch": true, "models_file": true, "state_file": true, "log_dir": true}
 
 // 静态错误：动态上下文（模型 ID、gpu、当前值）经 %w 包装附加，错误身份稳定。
 var (

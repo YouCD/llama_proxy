@@ -244,9 +244,10 @@ func (s *Scheduler) launchSlot(ctx context.Context, id string) *procSlot {
 		return slot
 	}
 	slot.port = readinessPort(e)
-	f, err := openProcessLog(e.LogFile)
+	logPath := processLogPath(entryLogDir(s.cfg.LogDir, e.LogDir), id)
+	f, err := openProcessLog(logPath)
 	if err != nil && !errors.Is(err, errNoProcessLog) {
-		log.WithCtx(ctx).Warnf("[scheduler] open log file %s failed: %v", e.LogFile, err)
+		log.WithCtx(ctx).Warnf("[scheduler] open log file %s failed: %v", logPath, err)
 	}
 	slot.logFile = f
 	s.mu.Lock()

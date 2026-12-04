@@ -293,9 +293,10 @@ func (s *Scheduler) restartMember(ctx context.Context, id string) {
 		return
 	}
 
-	f, err := openProcessLog(e.LogFile)
+	logPath := processLogPath(entryLogDir(s.cfg.LogDir, e.LogDir), id)
+	f, err := openProcessLog(logPath)
 	if err != nil && !errors.Is(err, errNoProcessLog) {
-		log.WithCtx(ctx).Warnf("[scheduler] reopen log file %s failed: %v", e.LogFile, err)
+		log.WithCtx(ctx).Warnf("[scheduler] reopen log file %s failed: %v", logPath, err)
 	}
 	// 重启前同样清理端口残留监听者，避免半死服务占用端口导致新进程绑定失败。
 	s.freeOccupiedPort(ctx, readinessPort(e), s.sw.KillTimeout)

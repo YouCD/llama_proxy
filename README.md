@@ -64,7 +64,7 @@ English UI：
 
 调度细节：
 
-- **模型条目**：`scheduling` 下以模型 ID 为 key（key 即模型 ID，小写生效），每个条目含 `mode`（`coding` 或 `background`）、`command`、`readiness_url`、`api_key`、`log_file`，background 条目另可用 `autostart`/`resident`/`no_pool`/`sleep_timeout`/`gpu`/`weight`/`tags`。coding 与 background 条目均可多个。`lease`/`switch`/`models_file`/`state_file` 是保留 key，不得用作模型 ID。模型条目也可拆到外部包含文件（`scheduling.models_file`，支持多个文件，变更同样热加载）。
+- **模型条目**：`scheduling` 下以模型 ID 为 key（key 即模型 ID，小写生效），每个条目含 `mode`（`coding` 或 `background`）、`command`、`readiness_url`、`api_key`，background 条目另可用 `autostart`/`resident`/`no_pool`/`sleep_timeout`/`gpu`/`weight`/`tags`。coding 与 background 条目均可多个。`lease`/`switch`/`models_file`/`state_file`/`log_dir` 是保留 key，不得用作模型 ID。模型条目也可拆到外部包含文件（`scheduling.models_file`，支持多个文件，变更同样热加载）。模型进程日志默认写到 `scheduling.log_dir/<模型ID>.log`（条目级 `log_dir` 可覆盖），两者都为空则日志丢弃。
 - **background 模式（启动集 + 按需）**：`autostart: true` 的成员构成**启动集**，代理启动时并行加载（各自独立端口，可各绑一张 GPU）；就绪后以条目 `weight`（缺省 1）作为名为 `local-background` 的动态节点加入代理池参与负载均衡；探测失败或进程意外退出时自动出池，恢复就绪后重新入池。未标 `autostart` 的 background **不随启动加载**，收到其模型 ID 请求时才单独拉起，与运行中的成员并行运行（不打断它们）。
 - **coding 模式（按需）**：收到流量才切换；coding 态下只停**声明了 `gpu` 的** background 成员让显存，未声明 `gpu` 的纯 CPU 成员与 `resident` 成员保留运行；距最后一次 coding 模型流量超过 `scheduling.lease.coding_idle_timeout`（例 30m）后，代理优雅停掉 coding 进程并切回 **background 启动集**，避免大模型常驻占用显存。
 - **`gpu`（background 可选）**：声明该进程占用的 GPU（如 `"CUDA1"`，大小写不敏感），调度器据此做 **per-GPU 独占仲裁**：同一 `gpu` 上的非 `resident` 模型运行时互斥换入——请求其中一方时先把同卡另一方优雅停掉（排空在途、等显存释放）再加载，因此同卡模型**可共用同一端口**；启动集内两个成员不能声明同一 `gpu`；`resident` 模型的 `gpu` 被独占钉死，其他模型声明同卡时配置校验直接报错。未声明 = 纯 CPU（不占显存，不参与仲裁）。
@@ -286,8 +286,11 @@ proxy:
 # 进程调度（可选）：配置后启用模型 ID 驱动的本地进程管理，未配置则保持纯转发模式。
 # 条目 key 即模型 ID（小写生效）：请求体 model 为该值即路由到该进程。
 # 配置了 command 的条目 readiness_url 必填；所有模型 ID 启动时校验全局唯一，且不与 llm_prox 冲突。
-# lease/switch/models_file/state_file 为保留 key，不得用作模型 ID。
+# lease/switch/models_file/state_file/log_dir 为保留 key，不得用作模型 ID。
 scheduling:
+  # 全局日志目录：所有模型进程的日志默认写到 <log_dir>/<模型ID>.log，
+  # 条目级 log_dir 非空时覆盖此全局值；两者都为空则日志丢弃
+  log_dir: "./data/logs"
   # 外部模型条目包含文件（支持多个）：每个文件内容为「模型 ID → 进程条目」映射
   # （与内联条目结构相同），相对路径相对主配置文件目录解析，按文件顺序并入，
   # 模型 ID 重复即报错；包含文件与主配置一样被监视，变更即热加载
@@ -306,7 +309,7 @@ scheduling:
       --alias qwen3.8
     readiness_url: "http://127.0.0.1:8080/v1/models"  # 就绪探测地址（完全按此配置 GET）
     api_key: "your-api-key"       # 模型进程自身的 API Key（对应 llama-server --api-key）
-    log_file: "./data/coding.log" # 可选：该进程 stdout/stderr 日志
+    # log_dir: "./other-logs"     # 可选：覆盖全局 log_dir（日志写到 <log_dir>/<模型ID>.log）
   # background 启动集成员：autostart: true，代理启动时并行拉起。
   qwen3.6:
     mode: background
@@ -321,7 +324,6 @@ scheduling:
     api_key: "your-api-key"
     weight: 1   # 就绪后作为动态节点加入代理池的权重，与 backends.list 一起负载均衡，缺省 1
     tags: ["fast"]
-    log_file: "./data/background.log"
   # 纯 CPU 专用翻译模型：不占显存（未声明 gpu），coding 切换天然不停它，无需 resident；
   # 不入代理池、闲置休眠。no_pool 使其仅被 model="translator" 的直连请求命中；
   # sleep_timeout 使其无在途请求且闲置超过 30m 后自动停进程释放内存，下次请求按需唤醒。
@@ -335,7 +337,6 @@ scheduling:
     readiness_url: "http://127.0.0.1:8082/v1/models"
     no_pool: true                        # 不入代理池，仅直连命中
     sleep_timeout: 30m                   # 闲置 30m 且无在途请求后自动休眠（需配合 no_pool）
-    log_file: "./data/translator.log"
   lease:
     coding_idle_timeout: 30m  # 距最后一次 coding 流量超过该时长即切回 background 启动集
   switch:

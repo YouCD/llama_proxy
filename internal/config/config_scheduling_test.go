@@ -241,3 +241,27 @@ func TestLoadYAMLConfigStateFile(t *testing.T) {
 		t.Fatalf("models=%d, want 1", len(cfg.Scheduling.Models))
 	}
 }
+
+func TestLoadYAMLConfigGlobalLogDir(t *testing.T) {
+	dir := t.TempDir()
+	path := writeInline(t, dir, `scheduling:
+  m1:
+    mode: background
+    command: "/bin/llama-server -m /x.gguf"
+    readiness_url: "http://127.0.0.1:8080/v1/models"
+  log_dir: "./data/logs"
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Scheduling.LogDir != "./data/logs" {
+		t.Fatalf("log_dir=%q", cfg.Scheduling.LogDir)
+	}
+	if len(cfg.Scheduling.Models) != 1 {
+		t.Fatalf("models=%d, want 1（log_dir 是保留 key，不得被当作模型条目）", len(cfg.Scheduling.Models))
+	}
+	if _, ok := cfg.Scheduling.Models["log_dir"]; ok {
+		t.Fatal("log_dir should not appear as a model entry")
+	}
+}

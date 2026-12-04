@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -29,6 +30,25 @@ var (
 	errReadinessURLEmpty = errors.New("readiness_url is empty")
 	errExitedBeforeReady = errors.New("process exited before ready")
 )
+
+// processLogPath 返回模型进程的日志文件路径：<logDir>/<模型ID>.log。
+// logDir 为空（未配置）时返回空串，调用方按“无日志”处理。
+func processLogPath(logDir, modelID string) string {
+	logDir = strings.TrimSpace(logDir)
+	if logDir == "" {
+		return ""
+	}
+	return filepath.Join(logDir, modelID+".log")
+}
+
+// entryLogDir 返回条目的有效日志目录：条目级 LogDir 非空时优先，
+// 否则回退全局 scheduling.log_dir；两者都为空返回空串（无日志）。
+func entryLogDir(global, entry string) string {
+	if dir := strings.TrimSpace(entry); dir != "" {
+		return dir
+	}
+	return global
+}
 
 // openProcessLog 以追加模式打开进程日志文件；logFile 为空时返回 (nil, errNoProcessLog)。
 func openProcessLog(logFile string) (*os.File, error) {

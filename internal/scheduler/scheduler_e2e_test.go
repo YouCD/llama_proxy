@@ -102,9 +102,10 @@ func TestE2ESleepWakeRealServer(t *testing.T) {
 
 	port := freePort(t)
 	url := readinessURLFor(port)
-	logFile := os.Getenv("SCHEDULER_E2E_LOG")
-	if logFile == "" {
-		logFile = "/tmp/e2e_translator.log"
+	// 日志目录（日志默认写到 <LogDir>/translator.log）。
+	logDir := os.Getenv("SCHEDULER_E2E_LOG")
+	if logDir == "" {
+		logDir = "/tmp"
 	}
 	// llama.cpp 的共享库（libllama-server-impl.so 等）与二进制同目录，启动时带
 	// LD_LIBRARY_PATH，否则子进程报 "cannot open shared object file"。
@@ -121,7 +122,7 @@ func TestE2ESleepWakeRealServer(t *testing.T) {
 				SleepTimeout: sleepTimeout,
 				Command:      cmd,
 				ReadinessURL: url,
-				LogFile:      logFile,
+				LogDir:       logDir,
 				Autostart:    true,
 			},
 		},
@@ -178,7 +179,7 @@ func TestE2ESleepWakeRealServer(t *testing.T) {
 	select {
 	case <-ready:
 	case <-time.After(240 * time.Second):
-		t.Fatalf("唤醒后 240s 内未就绪；进程日志：%s", logFile)
+		t.Fatalf("唤醒后 240s 内未就绪；进程日志：%s", filepath.Join(logDir, "translator.log"))
 	}
 	verifyModelsServed(t, url)
 	s.mu.Lock()

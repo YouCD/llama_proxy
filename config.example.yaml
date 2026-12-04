@@ -103,7 +103,10 @@ proxy:
 #  # 「模型 ID → 进程条目」映射（与下方内联条目结构相同），相对路径相对本配置文件
 #  # 所在目录解析。按文件顺序并入（条目 key 小写生效，与内联一致），模型 ID 重复
 #  # 即拒绝启动；包含文件与主配置一样被监视，变更即热加载。
-#  #lease/switch/models_file/state_file 为保留 key，不得用作模型 ID。
+#  #lease/switch/models_file/state_file/log_dir 为保留 key，不得用作模型 ID。
+#  # 全局日志目录：所有模型进程的日志默认写到 <log_dir>/<模型ID>.log，
+#  # 条目级 log_dir 非空时覆盖此全局值；两者都为空则日志丢弃。
+#  log_dir: "./data/logs"
 #  models_file:
 #    - "scheduling/coding.yaml"
 #    - "scheduling/background.yaml"
@@ -126,7 +129,7 @@ proxy:
 #    api_key: "your-api-key"
 #    weight: 1   # 就绪后作为后端节点加入代理池的权重（与 backends.list 一起负载均衡），未配置按 1
 #    tags: ["fast"]  # 可选：该节点入池后携带的路由标签（routing 规则的 pool 可与之对应）
-#    log_file: "./data/bg-small.log"  # 可选：该模型进程的 stdout/stderr 日志文件
+#    # log_dir: "./other-logs"       # 可选：覆盖全局 log_dir（日志写到 <log_dir>/<模型ID>.log）
 #  bg-large:
 #    mode: background
 #    command: >
@@ -137,7 +140,6 @@ proxy:
 #    gpu: "CUDA1"  # 与 bg-small 不同卡 → 并行常驻；同卡非 resident 模型则互斥换入
 #    readiness_url: "http://127.0.0.1:8081/v1/models"
 #    api_key: "your-api-key"
-#    log_file: "./data/bg-large.log"
 #  # 专用模型（不入池 + 闲置休眠）：no_pool 使其仅被 model="translator" 的直连请求命中，
 #  # 不被 llm_prox 默认流量轮询；sleep_timeout 使其无在途请求且闲置超过阈值后自动停进程
 #  # 释放显存（休眠），下次请求该模型 ID 时按需重新加载唤醒。sleep_timeout 必须配 no_pool
@@ -152,7 +154,6 @@ proxy:
 #    api_key: "your-api-key"
 #    no_pool: true            # 不入代理池，仅直连命中
 #    sleep_timeout: 30m       # 闲置 30m 且无在途请求后自动休眠（0 禁用）
-#    log_file: "./data/translator.log"
 #  # coding 模型：双卡张量并行独占运行。coding 条目互斥运行（同一时刻只跑一个），
 #  # 可共用同一端口，也可与 background 成员共用端口（coding 运行期间 background
 #  # 组已停止）；但不得与 backends.list 后端同 origin（启动时校验）。
@@ -165,7 +166,6 @@ proxy:
 #      --host 127.0.0.1 --port 8080 -c 8192 -ngl 99
 #    readiness_url: "http://127.0.0.1:8080/v1/models"
 #    api_key: "your-api-key"
-#    log_file: "./data/coding.log"
 #  # 启动集 = 全部 autostart: true 的 background 条目：启动时并行加载；非 autostart
 #  # 的 background 不随启动加载，收到其模型 ID 请求时才按需拉起（并行运行）。
 #  # gpu 仲裁：同 gpu 的非 resident 模型运行时互斥换入（请求谁就先把同卡上的另一个
