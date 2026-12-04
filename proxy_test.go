@@ -18,7 +18,7 @@ import (
 )
 
 func TestHandleProxyNonStreamingLlamaCppJSON(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, `{
@@ -37,10 +37,7 @@ func TestHandleProxyNonStreamingLlamaCppJSON(t *testing.T) {
 	proxy := httptest.NewServer(svc)
 	defer proxy.Close()
 
-	resp, err := proxy.Client().Post(proxy.URL+"/completion", "application/json", strings.NewReader(`{"model":"llm_proxy","prompt":"hi"}`))
-	if err != nil {
-		t.Fatalf("proxy post: %v", err)
-	}
+	resp := postJSONWithContext(t, proxy.Client(), proxy.URL+"/completion", `{"model":"llm_proxy","prompt":"hi"}`)
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d", resp.StatusCode)
@@ -53,10 +50,7 @@ func TestHandleProxyNonStreamingLlamaCppJSON(t *testing.T) {
 		t.Fatalf("unexpected response body: %s", string(body))
 	}
 
-	listResp, err := proxy.Client().Get(proxy.URL + "/_proxy/requests?limit=10")
-	if err != nil {
-		t.Fatalf("get requests: %v", err)
-	}
+	listResp := getWithContext(t, proxy.Client(), proxy.URL+"/_proxy/requests?limit=10")
 	defer func() { _ = listResp.Body.Close() }()
 	var payload struct {
 		Items []model.RequestRecord `json:"items"`
@@ -83,7 +77,7 @@ func TestHandleProxyStreamingLifecycle(t *testing.T) {
 	backendStarted := make(chan struct{}, 1)
 	releaseBackend := make(chan struct{})
 
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		flusher, _ := w.(http.Flusher)
@@ -111,7 +105,13 @@ func TestHandleProxyStreamingLifecycle(t *testing.T) {
 
 	reqDone := make(chan error, 1)
 	go func() {
-		resp, err := client.Post(proxy.URL+"/v1/chat/completions", "application/json", strings.NewReader(reqBody))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, proxy.URL+"/v1/chat/completions", strings.NewReader(reqBody))
+		if err != nil {
+			reqDone <- err
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
 		if err != nil {
 			reqDone <- err
 			return
@@ -130,10 +130,7 @@ func TestHandleProxyStreamingLifecycle(t *testing.T) {
 	var liveID string
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		resp, err := client.Get(proxy.URL + "/_proxy/requests?limit=10")
-		if err != nil {
-			t.Fatalf("load live requests: %v", err)
-		}
+		resp := getWithContext(t, client, proxy.URL+"/_proxy/requests?limit=10")
 		var payload struct {
 			Items []model.RequestRecord `json:"items"`
 		}
@@ -174,10 +171,7 @@ func TestHandleProxyStreamingLifecycle(t *testing.T) {
 		t.Fatal("proxy request did not finish")
 	}
 
-	resp, err := client.Get(proxy.URL + "/_proxy/request/" + liveID)
-	if err != nil {
-		t.Fatalf("load final request: %v", err)
-	}
+	resp := getWithContext(t, client, proxy.URL+"/_proxy/request/"+liveID)
 	defer func() { _ = resp.Body.Close() }()
 	var rec model.RequestRecord
 	if err := json.NewDecoder(resp.Body).Decode(&rec); err != nil {
@@ -198,7 +192,7 @@ func TestHandleProxyStreamingLifecycle(t *testing.T) {
 }
 
 func TestProxyRecordPaths(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, `{"model":"llm_proxy","usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
@@ -213,12 +207,8 @@ func TestProxyRecordPaths(t *testing.T) {
 	defer proxy.Close()
 
 	postJSON := func(path string) *http.Response {
-		resp, err := proxy.Client().Post(proxy.URL+path, "application/json",
-			strings.NewReader(`{"model":"llm_proxy","messages":[{"role":"user","content":"hi"}]}`))
-		if err != nil {
-			t.Fatalf("post %s: %v", path, err)
-		}
-		return resp
+		return postJSONWithContext(t, proxy.Client(), proxy.URL+path,
+			`{"model":"llm_proxy","messages":[{"role":"user","content":"hi"}]}`)
 	}
 
 	resp := postJSON("/v1/embeddings")
@@ -328,11 +318,7 @@ func TestHandleProxyWithModelRewriteAndAPIKey(t *testing.T) {
 	proxy := httptest.NewServer(svc)
 	defer proxy.Close()
 
-	resp, err := proxy.Client().Post(proxy.URL+"/v1/chat/completions", "application/json",
-		strings.NewReader(`{"model":"llm_proxy","messages":[]}`))
-	if err != nil {
-		t.Fatalf("proxy post: %v", err)
-	}
+	resp := postJSONWithContext(t, proxy.Client(), proxy.URL+"/v1/chat/completions", `{"model":"llm_proxy","messages":[]}`)
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
@@ -393,7 +379,7 @@ func TestHandleProxyBackendKeyDoesNotOverrideClientKeyWhenEmpty(t *testing.T) {
 	proxy := httptest.NewServer(svc)
 	defer proxy.Close()
 
-	req, _ := http.NewRequest(http.MethodPost, proxy.URL+"/v1/chat/completions",
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, proxy.URL+"/v1/chat/completions",
 		strings.NewReader(`{"model":"llm_proxy","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer client-key")
@@ -451,11 +437,7 @@ func TestHandleProxyStripsVersionPrefixWhenBackendHasV1(t *testing.T) {
 	proxy := httptest.NewServer(svc)
 	defer proxy.Close()
 
-	resp, err := proxy.Client().Post(proxy.URL+"/v1/chat/completions", "application/json",
-		strings.NewReader(`{"model":"llm_proxy","messages":[]}`))
-	if err != nil {
-		t.Fatalf("proxy post: %v", err)
-	}
+	resp := postJSONWithContext(t, proxy.Client(), proxy.URL+"/v1/chat/completions", `{"model":"llm_proxy","messages":[]}`)
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)

@@ -51,7 +51,7 @@ func main() {
 	if len(yamlCfg.Backends.List) == 0 && !yamlCfg.HasScheduling() {
 		log.WithCtx(ctx).Fatal("no enabled backend in backends.list")
 	}
-	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		log.WithCtx(ctx).Fatalf("mkdir data dir: %v", err)
 	}
 
@@ -221,7 +221,12 @@ func (s *Server) broadcastSchedulerLoop() {
 // runServer 启动 HTTP 服务并阻塞至退出信号：优雅起停时先断开 SSE 长连接并打断在途
 // 代理请求（LLM 长流），避免 Shutdown 傻等监控页面连接 / 在途请求直到超时。
 func runServer(ctx context.Context, cancel context.CancelFunc, s *Server, cfg config.Config) {
-	server := &http.Server{Addr: cfg.ListenAddr, Handler: s}
+	server := &http.Server{
+		Addr:    cfg.ListenAddr,
+		Handler: s,
+		// 限制读取请求头的时长，防 Slowloris 式慢速攻击（G112）。
+		ReadHeaderTimeout: 30 * time.Second,
+	}
 	server.RegisterOnShutdown(s.cancelAllSSE)
 	server.RegisterOnShutdown(s.cancelAllProxy)
 	serverErr := make(chan error, 1)

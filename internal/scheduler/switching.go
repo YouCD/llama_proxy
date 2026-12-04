@@ -50,7 +50,7 @@ func (s *Scheduler) switchTo(ctx context.Context, ids []string, mode string) (ma
 	defer switchCancel()
 
 	// 并行等待各成员就绪，记录结果。
-	firstErr, errID := s.collectSwitchResults(switchCtx, toWait)
+	errID, firstErr := s.collectSwitchResults(switchCtx, toWait)
 	s.logSwitchOutcome(ctx, switchCtx, mode, ids, firstErr, errID)
 	return chs, firstErr
 }
@@ -123,7 +123,7 @@ func (s *Scheduler) registerSwitch(ctx context.Context, ids []string, mode strin
 
 // collectSwitchResults 并行等待各成员就绪（各自独立超时计时），返回第一个错误与
 // 出错成员 ID。无真实命令（测试桩）的成员直接探测。
-func (s *Scheduler) collectSwitchResults(switchCtx context.Context, toWait []string) (error, string) {
+func (s *Scheduler) collectSwitchResults(switchCtx context.Context, toWait []string) (string, error) {
 	type result struct {
 		id  string
 		err error
@@ -165,7 +165,7 @@ func (s *Scheduler) collectSwitchResults(switchCtx context.Context, toWait []str
 			firstErr = fmt.Errorf("%s ready probe failed: %w", r.id, r.err)
 		}
 	}
-	return firstErr, errID
+	return errID, firstErr
 }
 
 // logSwitchOutcome 记录切换结果日志并清除在途切换登记。

@@ -40,10 +40,10 @@ func newRoutingTestServer(t *testing.T, backends []config.BackendConfig, routing
 	return svc, func() { _ = db.CloseDatabase(database) }
 }
 
-// doRoutingProxy 以指定 UA 与请求头发一个请求，断言状态码。
-func doRoutingProxy(t *testing.T, proxyURL, ua string, headers map[string]string, want int) {
+// doRoutingProxy 以指定 UA 与请求头发一个请求，断言状态码为 200。
+func doRoutingProxy(t *testing.T, proxyURL, ua string, headers map[string]string) {
 	t.Helper()
-	req, _ := http.NewRequest(http.MethodPost, proxyURL+"/v1/chat/completions",
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, proxyURL+"/v1/chat/completions",
 		strings.NewReader(`{"model":"llm_proxy","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	if ua != "" {
@@ -57,8 +57,8 @@ func doRoutingProxy(t *testing.T, proxyURL, ua string, headers map[string]string
 		t.Fatalf("proxy do: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != want {
-		t.Fatalf("status=%d, want %d", resp.StatusCode, want)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d, want %d", resp.StatusCode, http.StatusOK)
 	}
 }
 
@@ -95,13 +95,13 @@ func TestRoutingRulesConfigured(t *testing.T) {
 	defer proxy.Close()
 
 	// UA AgentX/1.0 + header prod → 规则 1（fast 子池）
-	doRoutingProxy(t, proxy.URL, "AgentX/1.0", map[string]string{"X-Agent-Env": "prod"}, http.StatusOK)
+	doRoutingProxy(t, proxy.URL, "AgentX/1.0", map[string]string{"X-Agent-Env": "prod"})
 	// UA AgentX/1.0 + header 值不对 → 规则 1 不中（AND），命中规则 2（tool_call 子池）
-	doRoutingProxy(t, proxy.URL, "AgentX/1.0", map[string]string{"X-Agent-Env": "dev"}, http.StatusOK)
+	doRoutingProxy(t, proxy.URL, "AgentX/1.0", map[string]string{"X-Agent-Env": "dev"})
 	// UA AgentX/1.0 无 header → 规则 2（tool_call 子池）
-	doRoutingProxy(t, proxy.URL, "AgentX/1.0", nil, http.StatusOK)
+	doRoutingProxy(t, proxy.URL, "AgentX/1.0", nil)
 	// UA 不包含 AgentX/1.0 → 无规则命中，走全量池
-	doRoutingProxy(t, proxy.URL, "AgentX/1.1", nil, http.StatusOK)
+	doRoutingProxy(t, proxy.URL, "AgentX/1.1", nil)
 
 	fc, _ := fastRec.snapshot()
 	tc, _ := taggedRec.snapshot()
@@ -142,12 +142,12 @@ func TestRoutingRuleUAContainsMatch(t *testing.T) {
 	defer proxy.Close()
 
 	// UA 包含子串（带版本/平台后缀、大小写不同）+ 请求头精确匹配 → 命中规则。
-	doRoutingProxy(t, proxy.URL, "GoClaw/2.1 (Windows NT 10.0; Win64)", map[string]string{"X-Agent-Env": "prod"}, http.StatusOK)
-	doRoutingProxy(t, proxy.URL, "goclaw/3.0", map[string]string{"X-Agent-Env": "prod"}, http.StatusOK)
+	doRoutingProxy(t, proxy.URL, "GoClaw/2.1 (Windows NT 10.0; Win64)", map[string]string{"X-Agent-Env": "prod"})
+	doRoutingProxy(t, proxy.URL, "goclaw/3.0", map[string]string{"X-Agent-Env": "prod"})
 	// UA 包含但请求头不精确 → 不命中（AND）。
-	doRoutingProxy(t, proxy.URL, "GoClaw/2.1", map[string]string{"X-Agent-Env": "dev"}, http.StatusOK)
+	doRoutingProxy(t, proxy.URL, "GoClaw/2.1", map[string]string{"X-Agent-Env": "dev"})
 	// UA 不包含 → 不命中。
-	doRoutingProxy(t, proxy.URL, "curl/8.5", map[string]string{"X-Agent-Env": "prod"}, http.StatusOK)
+	doRoutingProxy(t, proxy.URL, "curl/8.5", map[string]string{"X-Agent-Env": "prod"})
 
 	tc, _ := taggedRec.snapshot()
 	pc, _ := plainRec.snapshot()
@@ -174,7 +174,7 @@ func TestRoutingRuleEmptyPool(t *testing.T) {
 	proxy := httptest.NewServer(svc)
 	defer proxy.Close()
 
-	req, _ := http.NewRequest(http.MethodPost, proxy.URL+"/v1/chat/completions",
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, proxy.URL+"/v1/chat/completions",
 		strings.NewReader(`{"model":"llm_proxy","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Ghost/1.0")

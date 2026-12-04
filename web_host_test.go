@@ -26,7 +26,7 @@ func TestUIHostAllowed(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			svc := &Server{}
 			svc.cfg.UIAllowedHosts = tt.allowed
-			req := httptest.NewRequest("GET", "/_proxy/ui", nil)
+			req := httptest.NewRequestWithContext(t.Context(), "GET", "/_proxy/ui", nil)
 			req.Host = tt.reqHost
 			if got := svc.uiHostAllowed(req); got != tt.wantOK {
 				t.Fatalf("uiHostAllowed(%q) = %v, want %v", tt.reqHost, got, tt.wantOK)

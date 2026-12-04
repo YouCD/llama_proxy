@@ -37,7 +37,7 @@ func newSwitchTestServer(t *testing.T) *Server {
 
 func doSwitch(t *testing.T, proxyURL, body string) (int, map[string]any) {
 	t.Helper()
-	req, _ := http.NewRequest(http.MethodPost, proxyURL+"/_proxy/scheduler/switch", bytes.NewBufferString(body))
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, proxyURL+"/_proxy/scheduler/switch", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -82,7 +82,11 @@ func TestSchedulerSwitchStatusList(t *testing.T) {
 	proxy := httptest.NewServer(svc)
 	defer proxy.Close()
 
-	resp, err := http.Get(proxy.URL + "/_proxy/scheduler")
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, proxy.URL+"/_proxy/scheduler", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("get scheduler: %v", err)
 	}
@@ -217,7 +221,11 @@ func TestSchedulerStatusIgnoresEvictedSleepingMember(t *testing.T) {
 	if ready := status["ready"]; ready != true {
 		t.Fatalf("ready = %v after in-group member evicted, want true (计划内换出不是加载中)", ready)
 	}
-	for _, raw := range status["models"].([]map[string]any) {
+	models, ok := status["models"].([]map[string]any)
+	if !ok {
+		t.Fatalf("models = %v, want []map[string]any", status["models"])
+	}
+	for _, raw := range models {
 		if raw["id"] != "bg-a" {
 			continue
 		}

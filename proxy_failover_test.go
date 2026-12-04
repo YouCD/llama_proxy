@@ -16,7 +16,7 @@ import (
 
 func deadBackendURL(t *testing.T) string {
 	t.Helper()
-	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "unreachable")
 	}))
 	u := dead.URL
@@ -27,7 +27,7 @@ func deadBackendURL(t *testing.T) string {
 // okJSONBackend 返回一个恒定回 200 JSON 的后端。
 func okJSONBackend(t *testing.T, payload string) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, payload)
 	}))
@@ -36,7 +36,7 @@ func okJSONBackend(t *testing.T, payload string) *httptest.Server {
 
 // waitForRecords 轮询请求记录，直到数量与状态码满足条件（FinishRequest 在响应体
 // 传完之后才执行，直接查询存在竞态）。
-func waitForRecords(t *testing.T, svc *Server, n int, wantStatus int) []model.RequestRecord {
+func waitForRecords(t *testing.T, svc *Server, wantStatus int) []model.RequestRecord {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -44,32 +44,66 @@ func waitForRecords(t *testing.T, svc *Server, n int, wantStatus int) []model.Re
 		if err != nil {
 			t.Fatalf("getRequests: %v", err)
 		}
-		if len(recs) == n && recs[0].StatusCode == wantStatus {
+		if len(recs) == 1 && recs[0].StatusCode == wantStatus {
 			return recs
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	recs, _ := svc.store.GetRequests(100, 0, model.RequestFilter{})
-	t.Fatalf("timed out waiting for %d record(s) with status %d, got %+v", n, wantStatus, recs)
+	t.Fatalf("timed out waiting for 1 record with status %d, got %+v", wantStatus, recs)
 	return nil
 }
 
-func postCompletion(t *testing.T, proxyURL string, extraHeaders map[string]string) *http.Response {
+func postCompletion(t *testing.T, proxyURL string) *http.Response {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, proxyURL+"/v1/completions",
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, proxyURL+"/v1/completions",
 		strings.NewReader(`{"model":"llm_proxy","prompt":"hi"}`))
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	for k, v := range extraHeaders {
-		req.Header.Set(k, v)
-	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("proxy do: %v", err)
 	}
 	return resp
+}
+
+// assertFailoverToOKBackend 验证首个后端返回 failStatus 时自动转移到健康后端，
+// 客户端拿到 200 与健康后端的响应体，且落库记录指向实际服务的后端。
+func assertFailoverToOKBackend(t *testing.T, failStatus int, failBody, failBackendName string) {
+	t.Helper()
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, failBody, failStatus)
+	}))
+	defer failing.Close()
+	ok := okJSONBackend(t, `{"model":"ok-model","content":"ok"}`)
+	defer ok.Close()
+
+	svc, _, cleanup := newTestServer(t, ok.URL)
+	defer cleanup()
+	svc.balancer = balancer.New([]config.BackendConfig{
+		{Name: failBackendName, URL: failing.URL, Weight: 1},
+		{Name: "b-ok", URL: ok.URL, Weight: 1},
+	}, "rr")
+
+	proxy := httptest.NewServer(svc)
+	defer proxy.Close()
+
+	resp := postCompletion(t, proxy.URL)
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d, want 200 after failover on %d", resp.StatusCode, failStatus)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), "ok-model") {
+		t.Fatalf("body=%s, want response from the healthy backend", body)
+	}
+
+	recs := waitForRecords(t, svc, http.StatusOK)
+	if recs[0].BackendURL != ok.URL {
+		t.Fatalf("record backend=%q, want %q", recs[0].BackendURL, ok.URL)
+	}
 }
 
 // TestHandleProxyFailoverOnConnectionError 验证首个后端连接失败时自动转移到下一个
@@ -89,7 +123,7 @@ func TestHandleProxyFailoverOnConnectionError(t *testing.T) {
 	proxy := httptest.NewServer(svc)
 	defer proxy.Close()
 
-	resp := postCompletion(t, proxy.URL, nil)
+	resp := postCompletion(t, proxy.URL)
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d, want 200 after failover", resp.StatusCode)
@@ -99,7 +133,7 @@ func TestHandleProxyFailoverOnConnectionError(t *testing.T) {
 		t.Fatalf("body=%s, want response from the healthy backend", body)
 	}
 
-	recs := waitForRecords(t, svc, 1, http.StatusOK)
+	recs := waitForRecords(t, svc, http.StatusOK)
 	if recs[0].BackendURL != ok.URL {
 		t.Fatalf("record backend=%q, want %q", recs[0].BackendURL, ok.URL)
 	}
@@ -107,82 +141,22 @@ func TestHandleProxyFailoverOnConnectionError(t *testing.T) {
 
 // TestHandleProxyFailoverOn5xx 验证首个后端返回 5xx 时自动转移到下一个后端。
 func TestHandleProxyFailoverOn5xx(t *testing.T) {
-	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "boom", http.StatusInternalServerError)
-	}))
-	defer failing.Close()
-	ok := okJSONBackend(t, `{"model":"ok-model","content":"ok"}`)
-	defer ok.Close()
-
-	svc, _, cleanup := newTestServer(t, ok.URL)
-	defer cleanup()
-	svc.balancer = balancer.New([]config.BackendConfig{
-		{Name: "a-fail", URL: failing.URL, Weight: 1},
-		{Name: "b-ok", URL: ok.URL, Weight: 1},
-	}, "rr")
-
-	proxy := httptest.NewServer(svc)
-	defer proxy.Close()
-
-	resp := postCompletion(t, proxy.URL, nil)
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status=%d, want 200 after failover", resp.StatusCode)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(body), "ok-model") {
-		t.Fatalf("body=%s, want response from the healthy backend", body)
-	}
-
-	recs := waitForRecords(t, svc, 1, http.StatusOK)
-	if recs[0].BackendURL != ok.URL {
-		t.Fatalf("record backend=%q, want %q", recs[0].BackendURL, ok.URL)
-	}
+	assertFailoverToOKBackend(t, http.StatusInternalServerError, "boom", "a-fail")
 }
 
 // TestHandleProxyFailoverOn4xx 验证 4xx 响应（非 200）同样触发故障转移。
 func TestHandleProxyFailoverOn4xx(t *testing.T) {
-	notFound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "no such model", http.StatusNotFound)
-	}))
-	defer notFound.Close()
-	ok := okJSONBackend(t, `{"model":"ok-model","content":"ok"}`)
-	defer ok.Close()
-
-	svc, _, cleanup := newTestServer(t, ok.URL)
-	defer cleanup()
-	svc.balancer = balancer.New([]config.BackendConfig{
-		{Name: "a-404", URL: notFound.URL, Weight: 1},
-		{Name: "b-ok", URL: ok.URL, Weight: 1},
-	}, "rr")
-
-	proxy := httptest.NewServer(svc)
-	defer proxy.Close()
-
-	resp := postCompletion(t, proxy.URL, nil)
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status=%d, want 200 after failover on 404", resp.StatusCode)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(body), "ok-model") {
-		t.Fatalf("body=%s, want response from the healthy backend", body)
-	}
-
-	recs := waitForRecords(t, svc, 1, http.StatusOK)
-	if recs[0].BackendURL != ok.URL {
-		t.Fatalf("record backend=%q, want %q", recs[0].BackendURL, ok.URL)
-	}
+	assertFailoverToOKBackend(t, http.StatusNotFound, "no such model", "a-404")
 }
 
 // TestHandleProxyFailoverExhaustedMixedStatus 验证所有后端都返回非 200 时，
 // 按后端分组返回每个后端的真实状态码与响应内容，顶层状态码沿用最后一个后端的。
 func TestHandleProxyFailoverExhaustedMixedStatus(t *testing.T) {
-	first404 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	first404 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "first says no", http.StatusNotFound)
 	}))
 	defer first404.Close()
-	second500 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	second500 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "second says no", http.StatusInternalServerError)
 	}))
 	defer second500.Close()
@@ -197,7 +171,7 @@ func TestHandleProxyFailoverExhaustedMixedStatus(t *testing.T) {
 	proxy := httptest.NewServer(svc)
 	defer proxy.Close()
 
-	resp := postCompletion(t, proxy.URL, nil)
+	resp := postCompletion(t, proxy.URL)
 	defer func() { _ = resp.Body.Close() }()
 	// 顶层状态码 = 最后一个后端（b-500）的真实状态码。
 	if resp.StatusCode != http.StatusInternalServerError {
@@ -219,7 +193,7 @@ func TestHandleProxyFailoverExhaustedMixedStatus(t *testing.T) {
 		}
 	}
 
-	recs := waitForRecords(t, svc, 1, http.StatusInternalServerError)
+	recs := waitForRecords(t, svc, http.StatusInternalServerError)
 	if recs[0].BackendURL != second500.URL {
 		t.Fatalf("record backend=%q, want %q (last attempted)", recs[0].BackendURL, second500.URL)
 	}
@@ -238,7 +212,7 @@ func TestHandleProxyFailoverExhausted(t *testing.T) {
 	proxy := httptest.NewServer(svc)
 	defer proxy.Close()
 
-	resp := postCompletion(t, proxy.URL, nil)
+	resp := postCompletion(t, proxy.URL)
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status=%d, want 502 when all backends fail", resp.StatusCode)
@@ -253,7 +227,7 @@ func TestHandleProxyFailoverExhausted(t *testing.T) {
 		t.Fatalf("body=%s, want both backends reported", s)
 	}
 
-	recs := waitForRecords(t, svc, 1, http.StatusBadGateway)
+	recs := waitForRecords(t, svc, http.StatusBadGateway)
 	if recs[0].ErrorText == "" {
 		t.Fatalf("expected 502 record with error text, got %+v", recs)
 	}
@@ -292,7 +266,7 @@ func TestHandleProxyRouteByNameRewritesModel(t *testing.T) {
 
 	for _, name := range []string{"ms-a", "ms-b"} {
 		body := `{"model":"` + name + `","prompt":"hi"}`
-		req, err := http.NewRequest(http.MethodPost, proxy.URL+"/v1/completions", strings.NewReader(body))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, proxy.URL+"/v1/completions", strings.NewReader(body))
 		if err != nil {
 			t.Fatalf("new request: %v", err)
 		}

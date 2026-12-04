@@ -44,7 +44,7 @@ func TestGetDailyStats(t *testing.T) {
 
 	byDate := make(map[string]map[string]any, len(items))
 	for _, it := range items {
-		byDate[it["date"].(string)] = it
+		byDate[mustString(t, it, "date")] = it
 	}
 
 	// 分组按 +8 时区（Asia/Shanghai）取日期，断言使用同一时区
@@ -55,16 +55,16 @@ func TestGetDailyStats(t *testing.T) {
 	if it := byDate[dayStr(day2)]; it == nil {
 		t.Fatalf("missing day2 row: %+v", byDate)
 	} else {
-		if it["total_requests"].(int64) != 2 {
+		if mustInt(t, it, "total_requests") != 2 {
 			t.Errorf("day2 total_requests=%v", it["total_requests"])
 		}
-		if it["total_tokens"].(int64) != 40 {
+		if mustInt(t, it, "total_tokens") != 40 {
 			t.Errorf("day2 total_tokens=%v", it["total_tokens"])
 		}
-		if it["cached_prompt_tokens"].(int64) != 8 {
+		if mustInt(t, it, "cached_prompt_tokens") != 8 {
 			t.Errorf("day2 cached_prompt_tokens=%v", it["cached_prompt_tokens"])
 		}
-		if it["ok_requests"].(int64) != 2 || it["err4xx"].(int64) != 0 || it["err5xx"].(int64) != 0 {
+		if mustInt(t, it, "ok_requests") != 2 || mustInt(t, it, "err4xx") != 0 || mustInt(t, it, "err5xx") != 0 {
 			t.Errorf("day2 status counts=%v/%v/%v", it["ok_requests"], it["err4xx"], it["err5xx"])
 		}
 	}
@@ -72,13 +72,13 @@ func TestGetDailyStats(t *testing.T) {
 	if it := byDate[dayStr(day1)]; it == nil {
 		t.Fatalf("missing day1 row: %+v", byDate)
 	} else {
-		if it["total_requests"].(int64) != 3 {
+		if mustInt(t, it, "total_requests") != 3 {
 			t.Errorf("day1 total_requests=%v", it["total_requests"])
 		}
-		if it["total_tokens"].(int64) != 100 {
+		if mustInt(t, it, "total_tokens") != 100 {
 			t.Errorf("day1 total_tokens=%v", it["total_tokens"])
 		}
-		if it["ok_requests"].(int64) != 1 || it["err4xx"].(int64) != 1 || it["err5xx"].(int64) != 1 {
+		if mustInt(t, it, "ok_requests") != 1 || mustInt(t, it, "err4xx") != 1 || mustInt(t, it, "err5xx") != 1 {
 			t.Errorf("day1 status counts=%v/%v/%v", it["ok_requests"], it["err4xx"], it["err5xx"])
 		}
 	}
@@ -86,10 +86,10 @@ func TestGetDailyStats(t *testing.T) {
 	if it := byDate[dayStr(day0)]; it == nil {
 		t.Fatalf("missing day0 row: %+v", byDate)
 	} else {
-		if it["total_requests"].(int64) != 1 {
+		if mustInt(t, it, "total_requests") != 1 {
 			t.Errorf("day0 total_requests=%v", it["total_requests"])
 		}
-		if it["ok_requests"].(int64) != 1 || it["err4xx"].(int64) != 0 || it["err5xx"].(int64) != 0 {
+		if mustInt(t, it, "ok_requests") != 1 || mustInt(t, it, "err4xx") != 0 || mustInt(t, it, "err5xx") != 0 {
 			t.Errorf("day0 status counts=%v/%v/%v", it["ok_requests"], it["err4xx"], it["err5xx"])
 		}
 	}

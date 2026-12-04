@@ -21,7 +21,7 @@ import (
 
 // failTestScheduler 构造双模型调度器：coding-a（coding，命令立即退出且永不就绪）
 // 与 bg-model（background，sleep 常驻、立即就绪）。probeInterval 极小以加快探活。
-func failTestScheduler(t *testing.T, lease time.Duration) (*Scheduler, string) {
+func failTestScheduler(t *testing.T, lease time.Duration) *Scheduler {
 	t.Helper()
 	codingURL := readinessURLFor(freePort(t))
 	bgURL := readinessURLFor(freePort(t))
@@ -37,7 +37,7 @@ func failTestScheduler(t *testing.T, lease time.Duration) (*Scheduler, string) {
 	s.SetProbe(urlAwareProbe(urlPortMarker(bgURL)))
 	s.probeInterval = 20 * time.Millisecond
 	s.failBackoff = 100 * time.Millisecond
-	return s, codingURL
+	return s
 }
 
 func waitForFailCount(t *testing.T, s *Scheduler, id string, want int) {
@@ -58,7 +58,7 @@ func waitForFailCount(t *testing.T, s *Scheduler, id string, want int) {
 // TestCodingStartupFailureExitsQuickly 回归：coding 进程未就绪即退出时，切换
 // 立即以错误结束（不空等整个 startup_timeout），并记录失败计数。
 func TestCodingStartupFailureExitsQuickly(t *testing.T) {
-	s, _ := failTestScheduler(t, time.Hour)
+	s := failTestScheduler(t, time.Hour)
 	ctx := context.Background()
 	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
@@ -81,7 +81,7 @@ func TestCodingStartupFailureExitsQuickly(t *testing.T) {
 // TestCodingStartupFailureBackoff 回归：连续启动失败进入退避，退避窗口内
 // EnsureModel 直接报错不重复拉起；窗口过后允许重试。
 func TestCodingStartupFailureBackoff(t *testing.T) {
-	s, _ := failTestScheduler(t, time.Hour)
+	s := failTestScheduler(t, time.Hour)
 	// waitReady 的探测周期为 500ms：失败记录（reap）先于 waitReady 返回，
 	// 退避窗口必须大于 500ms 才能覆盖到第三次请求。
 	s.failBackoff = 2 * time.Second
@@ -176,9 +176,9 @@ func TestCodingPreemptsDifferentCodingModel(t *testing.T) {
 // 时，探活循环立即切回默认 background 组，不等待租约到期——修复"无 coding 也
 // 无 background"的死状态（旧逻辑下 codingModel 永不清除，只能重启服务恢复）。
 func TestDeadNeverReadyCodingSwitchesBack(t *testing.T) {
-	s, _ := failTestScheduler(t, 10*time.Minute) // 长租约：3s 内租约分支不可能触发
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	s := failTestScheduler(t, 10*time.Minute) // 长租约：3s 内租约分支不可能触发
+	t.Cleanup(s.Shutdown)
+	ctx := t.Context()
 	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -196,16 +196,15 @@ func TestDeadNeverReadyCodingSwitchesBack(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("Loop did not switch back to background after coding startup failure (within 3s, lease is 10m)")
-	s.Shutdown()
 }
 
 // TestLeaseExpiredWithDeadCodingProcess 回归：租约到期时 coding 进程已退出
 // （就绪后崩溃），同样切回 background 组（旧逻辑要求进程在运行，死亡后永卡）。
 func TestLeaseExpiredWithDeadCodingProcess(t *testing.T) {
 	s := newTestScheduler(t, 300*time.Millisecond) // 租约 300ms > 探活 50ms
+	t.Cleanup(s.Shutdown)
 	s.probeInterval = 50 * time.Millisecond
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -246,7 +245,6 @@ func TestLeaseExpiredWithDeadCodingProcess(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("Loop did not switch back to background after lease expiry with dead coding process")
-	s.Shutdown()
 }
 
 // TestIsCodingActiveFalseAfterProcessDeath 回归：coding 进程退出后 IsCodingActive

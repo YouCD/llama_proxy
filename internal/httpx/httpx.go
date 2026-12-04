@@ -20,9 +20,8 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 	w.WriteHeader(status)
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		// 客户端已断开（部分写入），无恢复手段，静默丢弃。
-	}
+	// 客户端已断开（部分写入）时无恢复手段，编码错误静默丢弃。
+	_ = enc.Encode(v) //nolint:errchkjson // v 为 any，编码失败仅发生在客户端断开/不可序列化值，无恢复路径
 }
 
 func CopyRequestHeaders(dst http.Header, src http.Header) {
@@ -82,7 +81,7 @@ func ReadWithLimit(rc io.ReadCloser, maxBytes int64) ([]byte, error) {
 func NewID() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("%d", time.Now().UnixNano())
+		return strconv.FormatInt(time.Now().UnixNano(), 10)
 	}
 	return hex.EncodeToString(b[:])
 }

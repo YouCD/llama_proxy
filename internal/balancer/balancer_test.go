@@ -23,7 +23,7 @@ func TestBackendBalancerWeightedSelect(t *testing.T) {
 	}
 
 	counts := map[string]int{}
-	for i := 0; i < 1000; i++ {
+	for range 1000 {
 		b := bb.Select()
 		if b == nil {
 			t.Fatal("select returned nil")
@@ -69,7 +69,7 @@ func TestSelectToolCall(t *testing.T) {
 	bb := New(backends, "rr")
 
 	counts := map[string]int{}
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		b := bb.SelectFromTag("tool_call")
 		if b == nil {
 			t.Fatal("select tool_call returned nil")
@@ -89,7 +89,7 @@ func TestSelectToolCall(t *testing.T) {
 
 	// 子池随 Update 重建：只剩 c 且支持工具调用
 	bb.Update([]config.BackendConfig{{Name: "c", URL: "http://c:8080", Weight: 1, Tags: []string{"tool_call"}}})
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		if b := bb.SelectFromTag("tool_call"); b == nil || b.Name != "c" {
 			t.Fatalf("after update select tool_call=%v, want c", b)
 		}
@@ -114,7 +114,7 @@ func TestSelectExcluding(t *testing.T) {
 	if first == nil {
 		t.Fatal("first select returned nil")
 	}
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		got := bb.SelectExcluding(map[string]bool{first.Name: true})
 		if got == nil {
 			t.Fatalf("select excluding returned nil (excluded %s)", first.Name)
@@ -141,7 +141,7 @@ func TestSelectToolCallExcluding(t *testing.T) {
 	if first == nil {
 		t.Fatal("first tool_call select returned nil")
 	}
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		got := bb.SelectFromTagExcluding("tool_call", map[string]bool{first.Name: true})
 		if got == nil {
 			t.Fatalf("select tool_call excluding returned nil (excluded %s)", first.Name)
@@ -165,7 +165,7 @@ func TestSelectFromTag(t *testing.T) {
 	bb := New(backends, "rr")
 
 	counts := map[string]int{}
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		b := bb.SelectFromTag("fast")
 		if b == nil {
 			t.Fatal("select tag fast returned nil")
@@ -200,7 +200,7 @@ func TestSelectFromTag(t *testing.T) {
 		{Name: "a", URL: "http://a:8080", Weight: 1},
 		{Name: "b", URL: "http://b:8080", Weight: 1, Tags: []string{"fast", "tool_call"}},
 	})
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		if b := bb.SelectFromTag("fast"); b == nil || b.Name != "b" {
 			t.Fatalf("after update fast pool select=%v, want b", b)
 		}

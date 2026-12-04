@@ -56,11 +56,11 @@ func openProcessLog(logFile string) (*os.File, error) {
 		return nil, errNoProcessLog
 	}
 	if dir := filepath.Dir(logFile); dir != "." && dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return nil, fmt.Errorf("create process log dir: %w", err)
 		}
 	}
-	f, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open process log: %w", err)
 	}

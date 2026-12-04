@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,9 @@ import (
 	"time"
 )
 
+// errNoStreamData 表示流式响应未读到任何数据块（静态错误，err113）。
+var errNoStreamData = errors.New("no data")
+
 // TestShutdownCancelsInflightStream 复现“优雅重启被阻塞”场景：
 // 一个慢速流式请求（模拟 LLM 长生成）在途时调用 cancelAllProxy（OnShutdown 钩子），
 // 代理 handler 必须立即返回，而不是等流自然结束（否则 server.Shutdown 会傻等到
@@ -19,10 +23,10 @@ import (
 func TestShutdownCancelsInflightStream(t *testing.T) {
 	// 慢速后端：每 200ms 吐一个 SSE 块，共 20 块（自然结束需 4s）。
 	// 读取时若连接被关闭（ctx 取消）会提前结束。
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
-		for i := 0; i < 20; i++ {
+		for i := range 20 {
 			_, _ = fmt.Fprintf(w, "data: chunk %d\n\n", i)
 			if flusher != nil {
 				flusher.Flush()
@@ -59,7 +63,7 @@ func TestShutdownCancelsInflightStream(t *testing.T) {
 		// 读到第一块即开始计时取消；继续消费剩余流直到 handler 结束。
 		sc := bufio.NewScanner(resp.Body)
 		if !sc.Scan() {
-			done <- fmt.Errorf("no data")
+			done <- errNoStreamData
 			return
 		}
 		<-cancelAt

@@ -72,7 +72,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	// 否则"谁在什么时间触发了模型切换"无法从日志追溯）。
 	log.WithCtx(ctx).Infof("request received: id=%s method=%s path=%s client=%s model=%s stream=%v ua=%q",
 		requestID, r.Method, r.URL.Path, clientIP, detectedModel, isStreaming, r.UserAgent())
-	firstCand, trimmedQuery, nextBackend, err := s.selectBackend(w, r, ctx, detectedModel)
+	firstCand, trimmedQuery, nextBackend, err := s.selectBackend(ctx, w, r, detectedModel)
 	if err != nil {
 		code := http.StatusBadRequest
 		if se, ok := errors.AsType[*statusError](err); ok {

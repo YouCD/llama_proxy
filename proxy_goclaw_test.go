@@ -12,7 +12,7 @@ import (
 
 func doGoClawProxy(t *testing.T, proxyURL, ua string) int {
 	t.Helper()
-	req, _ := http.NewRequest(http.MethodPost, proxyURL+"/v1/chat/completions",
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, proxyURL+"/v1/chat/completions",
 		strings.NewReader(`{"model":"llm_proxy","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	if ua != "" {
@@ -49,7 +49,7 @@ func TestGoClawToolCallRouting(t *testing.T) {
 	defer proxy.Close()
 
 	// UA 包含 GoClaw/2.1 → 命中规则 → 只去 tagged
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		if code := doGoClawProxy(t, proxy.URL, "GoClaw/2.1"); code != http.StatusOK {
 			t.Fatalf("GoClaw request #%d status=%d, want 200", i, code)
 		}
@@ -59,7 +59,7 @@ func TestGoClawToolCallRouting(t *testing.T) {
 		t.Fatalf("non-matching UA request status=%d, want 200", code)
 	}
 	// 普通 UA：全量池 rr，两个后端各一半
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if code := doGoClawProxy(t, proxy.URL, "curl/8.5"); code != http.StatusOK {
 			t.Fatalf("normal request #%d status=%d, want 200", i, code)
 		}
@@ -93,7 +93,7 @@ func TestGoClawNoToolCallBackend(t *testing.T) {
 	proxy := httptest.NewServer(svc)
 	defer proxy.Close()
 
-	req, _ := http.NewRequest(http.MethodPost, proxy.URL+"/v1/chat/completions",
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, proxy.URL+"/v1/chat/completions",
 		strings.NewReader(`{"model":"llm_proxy","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "GoClaw/2.1")
@@ -133,7 +133,7 @@ func TestGoClawFailoverStaysInToolCallPool(t *testing.T) {
 	proxy := httptest.NewServer(svc)
 	defer proxy.Close()
 
-	req, _ := http.NewRequest(http.MethodPost, proxy.URL+"/v1/chat/completions",
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, proxy.URL+"/v1/chat/completions",
 		strings.NewReader(`{"model":"llm_proxy","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "GoClaw/2.1")

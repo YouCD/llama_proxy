@@ -55,7 +55,7 @@ func TestInflightRegistry(t *testing.T) {
 // User-Agent），完成后注销。
 func TestInflightProxyLifecycle(t *testing.T) {
 	release := make(chan struct{})
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		<-release
 		_, _ = io.WriteString(w, `{"model":"slow-model","content":"ok"}`)
@@ -70,7 +70,7 @@ func TestInflightProxyLifecycle(t *testing.T) {
 
 	done := make(chan int, 1)
 	go func() {
-		req, err := http.NewRequest(http.MethodPost, proxy.URL+"/v1/chat/completions",
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, proxy.URL+"/v1/chat/completions",
 			strings.NewReader(`{"model":"llm_proxy","prompt":"hi"}`))
 		if err != nil {
 			t.Errorf("new request: %v", err)
@@ -146,10 +146,7 @@ func TestInflightEndpoint(t *testing.T) {
 	proxy := httptest.NewServer(svc)
 	defer proxy.Close()
 
-	resp, err := proxy.Client().Get(proxy.URL + "/_proxy/inflight")
-	if err != nil {
-		t.Fatalf("get inflight: %v", err)
-	}
+	resp := getWithContext(t, proxy.Client(), proxy.URL+"/_proxy/inflight")
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d", resp.StatusCode)

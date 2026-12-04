@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +66,65 @@ func newTestServer(t *testing.T, backendURL string) (*Server, db.Database, func(
 	return svc, database, cleanup
 }
 
+// getWithContext 经 client 发起带上下文的 GET 请求（noctx：测试统一用
+// NewRequestWithContext + Do，避免无上下文的 Client.Get/Post），失败即 Fatalf。
+func getWithContext(t *testing.T, client *http.Client, url string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatalf("new request %s: %v", url, err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("get %s: %v", url, err)
+	}
+	return resp
+}
+
+// postJSONWithContext 经 client 发起带上下文的 POST JSON 请求，失败即 Fatalf。
+func postJSONWithContext(t *testing.T, client *http.Client, url, body string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("new request %s: %v", url, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("post %s: %v", url, err)
+	}
+	return resp
+}
+
+// mustInt/mustFloat/mustString 从统计 map 中取出断言类型的值，断言失败立即
+// Fatalf（替代不检查的裸类型断言，forcetypeassert）。
+func mustInt(t *testing.T, m map[string]any, key string) int64 {
+	t.Helper()
+	v, ok := m[key].(int64)
+	if !ok {
+		t.Fatalf("stats[%q] = %#v, want int64", key, m[key])
+	}
+	return v
+}
+
+func mustFloat(t *testing.T, m map[string]any, key string) float64 {
+	t.Helper()
+	v, ok := m[key].(float64)
+	if !ok {
+		t.Fatalf("stats[%q] = %#v, want float64", key, m[key])
+	}
+	return v
+}
+
+func mustString(t *testing.T, m map[string]any, key string) string {
+	t.Helper()
+	v, ok := m[key].(string)
+	if !ok {
+		t.Fatalf("stats[%q] = %#v, want string", key, m[key])
+	}
+	return v
+}
+
 // seedRequest 插入并收尾一条请求记录（等价于一次完整的代理请求落库）。
 func seedRequest(t *testing.T, svc *Server, rec model.RequestRecord) error {
 	t.Helper()
@@ -81,7 +142,10 @@ func seedRequest(t *testing.T, svc *Server, rec model.RequestRecord) error {
 		RequestRawPath: rec.RequestRawPath,
 		UserAgent:      rec.UserAgent,
 	}); err != nil {
-		return err
+		return fmt.Errorf("insert request: %w", err)
 	}
-	return svc.store.FinishRequest(rec.ID, rec)
+	if err := svc.store.FinishRequest(rec.ID, rec); err != nil {
+		return fmt.Errorf("finish request %s: %w", rec.ID, err)
+	}
+	return nil
 }

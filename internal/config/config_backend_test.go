@@ -44,7 +44,7 @@ func TestLoadYAMLConfigBackendIncludes(t *testing.T) {
 	if len(cfg.Backends.List) != 4 {
 		t.Fatalf("backends=%d, want 4 (1 inline + 3 from includes)", len(cfg.Backends.List))
 	}
-	names := []string{}
+	names := make([]string, 0, len(cfg.Backends.List))
 	for _, b := range cfg.Backends.List {
 		names = append(names, b.Name)
 	}

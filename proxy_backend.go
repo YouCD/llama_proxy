@@ -19,7 +19,7 @@ var (
 	errModelNotReady     = errors.New("model not ready")
 )
 
-func (s *Server) selectBackend(_ http.ResponseWriter, r *http.Request, ctx context.Context, reqModel string) (*backendCandidate, string, func(map[string]bool) *backendCandidate, error) {
+func (s *Server) selectBackend(ctx context.Context, _ http.ResponseWriter, r *http.Request, reqModel string) (*backendCandidate, string, func(map[string]bool) *backendCandidate, error) {
 	// 具体模型 ID：直连对应后端/本地进程（不使用 routing 规则）。
 	if reqModel != "" && reqModel != ProxyModelID {
 		cand, err := s.selectSpecificBackend(ctx, reqModel)

@@ -14,7 +14,7 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "github.com/jackc/pgx/v5/stdlib" // pgx 的 database/sql 驱动注册（GORM postgres 驱动经 stdlib 打开连接），副作用导入
 	"github.com/youcd/toolkit/log"
 	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"

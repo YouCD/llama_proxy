@@ -18,11 +18,15 @@ import (
 // freePort 申请一个当前空闲的 TCP 端口（监听后立即释放）。
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	port := l.Addr().(*net.TCPAddr).Port
+	addr, ok := l.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("listen addr = %v, want *net.TCPAddr", l.Addr())
+	}
+	port := addr.Port
 	_ = l.Close()
 	return port
 }
@@ -43,12 +47,16 @@ func TestReadinessPort(t *testing.T) {
 }
 
 func TestResolveServerPIDSelf(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	defer func() { _ = l.Close() }()
-	port := l.Addr().(*net.TCPAddr).Port
+	addr, ok := l.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("listen addr = %v, want *net.TCPAddr", l.Addr())
+	}
+	port := addr.Port
 	pid, err := resolveServerPID(port)
 	if err != nil {
 		t.Fatalf("resolveServerPID: %v", err)
@@ -70,7 +78,7 @@ func TestResolveServerPIDFreePort(t *testing.T) {
 
 // TestKillTreeGroupLeader 验证 setsid 派生的进程（自身为进程组 leader）被整组终止。
 func TestKillTreeGroupLeader(t *testing.T) {
-	cmd := exec.Command("sleep", "30")
+	cmd := exec.CommandContext(t.Context(), "sleep", "30")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		t.Skipf("start: %v", err)
@@ -107,7 +115,7 @@ func TestKillTreeGroupLeader(t *testing.T) {
 
 // TestKillTreeDescendants 验证非组 leader 目标按后代递归终止（sh 及其后台 sleep）。
 func TestKillTreeDescendants(t *testing.T) {
-	cmd := exec.Command("sh", "-c", "sleep 30 & wait")
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "sleep 30 & wait")
 	if err := cmd.Start(); err != nil {
 		t.Skipf("start: %v", err)
 	}

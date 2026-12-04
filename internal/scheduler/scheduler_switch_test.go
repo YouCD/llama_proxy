@@ -61,8 +61,7 @@ func TestIdleSwitchBackToBackground(t *testing.T) {
 func TestLoopIdleSwitchBack(t *testing.T) {
 	s := newTestScheduler(t, 300*time.Millisecond) // 租约 > 探活周期 50ms
 	s.probeInterval = 50 * time.Millisecond
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}

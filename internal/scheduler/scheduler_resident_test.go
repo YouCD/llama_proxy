@@ -23,7 +23,7 @@ func newResidentTestScheduler(t *testing.T, idle time.Duration) *Scheduler {
 	}
 	sw := config.SwitchConfig{DrainTimeout: time.Millisecond, KillTimeout: time.Millisecond, StartupTimeout: 500 * time.Millisecond}
 	s := New(cfg, idle, sw, &http.Client{})
-	s.SetProbe(fakeProbe(0))
+	s.SetProbe(fakeProbe())
 	return s
 }
 
@@ -73,9 +73,8 @@ func TestResidentSurvivesCodingSwitch(t *testing.T) {
 	if coding != "coding-model" || !readyMap["coding-model"] {
 		t.Fatalf("expected coding ready, got coding=%q ready=%v", coding, readyMap)
 	}
-	if readyMap["resident-model"] {
-		// resident 仍就绪（readyOK 保持 true）。
-	} else {
+	// resident 仍就绪（readyOK 保持 true）。
+	if !readyMap["resident-model"] {
 		t.Fatal("resident-model lost ready state during coding switch")
 	}
 	// 非常驻 background 成员被停止：无进程、未就绪。
@@ -173,7 +172,7 @@ func TestNoPoolExcludedFromLocalNodes(t *testing.T) {
 	}
 	sw := config.SwitchConfig{DrainTimeout: time.Millisecond, KillTimeout: time.Millisecond, StartupTimeout: 500 * time.Millisecond}
 	s := New(cfg, time.Hour, sw, &http.Client{})
-	s.SetProbe(fakeProbe(0))
+	s.SetProbe(fakeProbe())
 	ctx := context.Background()
 	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)

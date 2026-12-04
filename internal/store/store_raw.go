@@ -71,7 +71,7 @@ func (st *Store) SaveRawPayload(requestID string, kind string, data []byte) (str
 	dateDir := time.Now().UTC().Format("2006-01-02")
 	relDir := filepath.Join("raw", dateDir)
 	fullDir := filepath.Join(st.dataDir, relDir)
-	if err := os.MkdirAll(fullDir, 0o755); err != nil {
+	if err := os.MkdirAll(fullDir, 0o750); err != nil {
 		return "", fmt.Errorf("create raw payload dir %s: %w", fullDir, err)
 	}
 	fileName := fmt.Sprintf("%s-%s.zst", requestID, kind)

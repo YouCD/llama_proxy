@@ -99,7 +99,7 @@ func (s *Scheduler) saveState() {
 		return
 	}
 	if dir := filepath.Dir(path); dir != "." && dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
 			log.WithCtx(context.Background()).Warnf("[scheduler] persist state: mkdir %s failed: %v", dir, err)
 			return
 		}

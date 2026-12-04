@@ -83,17 +83,23 @@ func TestPgAdminDSN(t *testing.T) {
 	}
 }
 
+// 静态测试错误（err113：不在断言处动态创建 error）。
+var (
+	errConnRefused   = errors.New("connection refused")
+	errDBNotExistMsg = errors.New(`pq: database "foo" does not exist`)
+)
+
 func TestIsMissingDatabaseError(t *testing.T) {
 	pqErr := &pgconn.PgError{Code: "3D000", Message: `database "nope" does not exist`}
 	if !isMissingDatabaseError(pqErr) {
 		t.Fatal("expected 3D000 to be recognized as missing database")
 	}
 
-	if isMissingDatabaseError(errors.New("connection refused")) {
+	if isMissingDatabaseError(errConnRefused) {
 		t.Fatal("connection refused should not be missing database")
 	}
 
-	if !isMissingDatabaseError(errors.New(`pq: database "foo" does not exist`)) {
+	if !isMissingDatabaseError(errDBNotExistMsg) {
 		t.Fatal("expected text match for missing database")
 	}
 }

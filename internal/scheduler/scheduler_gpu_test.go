@@ -32,7 +32,7 @@ func newGPUSwapScheduler(t *testing.T) *Scheduler {
 	}
 	sw := config.SwitchConfig{DrainTimeout: time.Millisecond, KillTimeout: 500 * time.Millisecond, StartupTimeout: 500 * time.Millisecond}
 	s := New(cfg, time.Hour, sw, &http.Client{})
-	s.SetProbe(fakeProbe(0))
+	s.SetProbe(fakeProbe())
 	s.probeInterval = 20 * time.Millisecond // 唤醒/崩溃恢复走探活循环，极小周期加快测试
 	return s
 }
@@ -112,7 +112,7 @@ func TestGPUSwapNoReconcileFlap(t *testing.T) {
 	}
 	s.mu.Unlock()
 
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		s.reconcile(ctx)
 		s.mu.Lock()
 		aRevived := s.procs["bg-a"] != nil && s.procs["bg-a"].running()
@@ -143,7 +143,7 @@ func TestGPUResidentPinRefusesSwap(t *testing.T) {
 	}
 	sw := config.SwitchConfig{DrainTimeout: time.Millisecond, KillTimeout: 500 * time.Millisecond, StartupTimeout: 500 * time.Millisecond}
 	s := New(cfg, time.Hour, sw, &http.Client{})
-	s.SetProbe(fakeProbe(0))
+	s.SetProbe(fakeProbe())
 	s.probeInterval = 20 * time.Millisecond
 	ctx := context.Background()
 	if err := s.Start(ctx); err != nil {
@@ -187,7 +187,7 @@ func TestGPUAbsentNoArbitration(t *testing.T) {
 	}
 	sw := config.SwitchConfig{DrainTimeout: time.Millisecond, KillTimeout: 500 * time.Millisecond, StartupTimeout: 500 * time.Millisecond}
 	s := New(cfg, time.Hour, sw, &http.Client{})
-	s.SetProbe(fakeProbe(0))
+	s.SetProbe(fakeProbe())
 	s.probeInterval = 20 * time.Millisecond
 	ctx := context.Background()
 	if err := s.Start(ctx); err != nil {

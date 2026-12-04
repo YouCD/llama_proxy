@@ -25,9 +25,9 @@ func TestSelectBackendWithBalancer(t *testing.T) {
 	}
 
 	seen := map[string]bool{}
-	for i := 0; i < 20; i++ {
-		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
-		cand, _, _, err := svc.selectBackend(nil, req, context.Background(), "")
+	for range 20 {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
+		cand, _, _, err := svc.selectBackend(context.Background(), nil, req, "")
 		if err != nil {
 			t.Fatalf("selectBackend: %v", err)
 		}
@@ -51,9 +51,9 @@ func TestSelectBackendWithBalancerNoDefault(t *testing.T) {
 		balancer: balancer.New(backends, "rr"),
 	}
 
-	for i := 0; i < 10; i++ {
-		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
-		cand, _, _, err := svc.selectBackend(nil, req, context.Background(), "")
+	for range 10 {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
+		cand, _, _, err := svc.selectBackend(context.Background(), nil, req, "")
 		if err != nil {
 			t.Fatalf("selectBackend: %v", err)
 		}
@@ -66,8 +66,8 @@ func TestSelectBackendWithBalancerNoDefault(t *testing.T) {
 func TestSelectBackendNoBackendConfigured(t *testing.T) {
 	// No balancer -> error.
 	svc := &Server{}
-	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
-	if _, _, _, err := svc.selectBackend(nil, req, context.Background(), ""); err == nil {
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
+	if _, _, _, err := svc.selectBackend(context.Background(), nil, req, ""); err == nil {
 		t.Fatal("expected error when no backend available")
 	}
 }
@@ -86,9 +86,9 @@ func TestSelectBackendBalancerReturnsConfig(t *testing.T) {
 	}
 
 	found := map[string]*config.BackendConfig{}
-	for i := 0; i < 200; i++ {
-		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
-		cand, _, _, err := svc.selectBackend(nil, req, context.Background(), "")
+	for range 200 {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
+		cand, _, _, err := svc.selectBackend(context.Background(), nil, req, "")
 		if err != nil {
 			t.Fatalf("selectBackend: %v", err)
 		}
@@ -127,8 +127,8 @@ func TestSelectBackendByName(t *testing.T) {
 
 	// name 直连：两个后端声明同一 model，name 各自唯一，路由无歧义。
 	for _, name := range []string{"ms-a", "ms-b"} {
-		req := httptest.NewRequest(http.MethodGet, "/v1/chat/completions", nil)
-		cand, _, _, err := svc.selectBackend(nil, req, context.Background(), name)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/chat/completions", nil)
+		cand, _, _, err := svc.selectBackend(context.Background(), nil, req, name)
 		if err != nil {
 			t.Fatalf("selectBackend(%q): %v", name, err)
 		}
@@ -138,8 +138,8 @@ func TestSelectBackendByName(t *testing.T) {
 	}
 
 	// 兼容路径：model 字段值仍可路由（此处两个后端同 model，last-wins 落到 ms-b）。
-	req := httptest.NewRequest(http.MethodGet, "/v1/chat/completions", nil)
-	cand, _, _, err := svc.selectBackend(nil, req, context.Background(), "deepseek-ai/V4")
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/chat/completions", nil)
+	cand, _, _, err := svc.selectBackend(context.Background(), nil, req, "deepseek-ai/V4")
 	if err != nil {
 		t.Fatalf("selectBackend(model): %v", err)
 	}
@@ -148,8 +148,8 @@ func TestSelectBackendByName(t *testing.T) {
 	}
 
 	// 未知模型 ID。
-	req = httptest.NewRequest(http.MethodGet, "/v1/chat/completions", nil)
-	if _, _, _, err := svc.selectBackend(nil, req, context.Background(), "nope"); err == nil {
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/chat/completions", nil)
+	if _, _, _, err := svc.selectBackend(context.Background(), nil, req, "nope"); err == nil {
 		t.Fatal("expected error for unknown model id")
 	}
 }

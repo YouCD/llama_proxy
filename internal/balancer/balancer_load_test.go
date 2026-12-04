@@ -20,17 +20,17 @@ func TestLeastLoadedAvoidsBusyNode(t *testing.T) {
 	bb.Enter("a")
 	bb.Enter("a")
 	bb.Enter("a")
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		if b := bb.Select(); b == nil || b.Name != "b" {
 			t.Fatalf("with a busy (3 inflight), select=%v, want always b", b)
 		}
 	}
 	// 清空 a 的在途后恢复公平轮换：两个节点都应被选到。
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		bb.Leave("a")
 	}
 	counts := map[string]int{}
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		counts[bb.Select().Name]++
 	}
 	if counts["a"] == 0 || counts["b"] == 0 {
@@ -96,7 +96,7 @@ func TestLeastLoadedTagPool(t *testing.T) {
 	}
 	bb := New(backends, "rr")
 	bb.Enter("a")
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		if b := bb.SelectFromTag("fast"); b == nil || b.Name != "b" {
 			t.Fatalf("fast pool should avoid busy a, got %v", b)
 		}

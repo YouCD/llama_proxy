@@ -44,9 +44,10 @@ const (
 	EventTypeBackends       EventType = "backends"
 )
 
-// Broadcast 按类型广播数据到所有订阅者。
-// v 是需要广播的数据（任意类型），eventType 是事件类型。
-func (h *EventHub) Broadcast(eventType EventType, v any) {
+// Broadcast 广播数据到所有订阅者（消息体仅含数据 JSON，不带事件类型；
+// 需要类型前缀请用 BroadcastWithType）。
+// v 是需要广播的数据（任意类型）。
+func (h *EventHub) Broadcast(_ EventType, v any) {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return

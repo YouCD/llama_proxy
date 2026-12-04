@@ -30,8 +30,11 @@ func TestQueryParse(t *testing.T) {
 	}
 }
 
+// errNoSMI 是模拟 nvidia-smi 缺失的静态错误（err113）。
+var errNoSMI = errors.New("nvidia-smi not found")
+
 func TestQueryNoSMI(t *testing.T) {
-	run := func(context.Context) ([]byte, error) { return nil, errors.New("nvidia-smi not found") }
+	run := func(context.Context) ([]byte, error) { return nil, errNoSMI }
 	snap := query(context.Background(), run)
 	if snap.Available {
 		t.Fatal("expected unavailable snapshot")

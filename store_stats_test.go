@@ -89,28 +89,28 @@ func TestGetStatsAggregatesRollingAndLifetime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get stats: %v", err)
 	}
-	if stats["total_requests"].(int64) != 3 {
+	if mustInt(t, stats, "total_requests") != 3 {
 		t.Fatalf("rolling total_requests=%v", stats["total_requests"])
 	}
-	if stats["lifetime_total_requests"].(int64) != 4 {
+	if mustInt(t, stats, "lifetime_total_requests") != 4 {
 		t.Fatalf("lifetime_total_requests=%v", stats["lifetime_total_requests"])
 	}
-	if stats["total_tokens"].(int64) != 32 {
+	if mustInt(t, stats, "total_tokens") != 32 {
 		t.Fatalf("rolling total_tokens=%v", stats["total_tokens"])
 	}
-	if stats["lifetime_total_tokens"].(int64) != 47 {
+	if mustInt(t, stats, "lifetime_total_tokens") != 47 {
 		t.Fatalf("lifetime_total_tokens=%v", stats["lifetime_total_tokens"])
 	}
-	if stats["prompt_tokens_per_second"].(float64) <= 0 {
+	if mustFloat(t, stats, "prompt_tokens_per_second") <= 0 {
 		t.Fatalf("prompt_tokens_per_second=%v", stats["prompt_tokens_per_second"])
 	}
-	if stats["decode_tokens_per_second"].(float64) <= 0 {
+	if mustFloat(t, stats, "decode_tokens_per_second") <= 0 {
 		t.Fatalf("decode_tokens_per_second=%v", stats["decode_tokens_per_second"])
 	}
-	if stats["errors_count"].(int64) != 1 {
+	if mustInt(t, stats, "errors_count") != 1 {
 		t.Fatalf("errors_count=%v", stats["errors_count"])
 	}
-	if stats["streaming_requests"].(int64) != 1 {
+	if mustInt(t, stats, "streaming_requests") != 1 {
 		t.Fatalf("streaming_requests=%v", stats["streaming_requests"])
 	}
 }
@@ -162,19 +162,19 @@ func TestGetStatsTokenBreakdown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get stats: %v", err)
 	}
-	if stats["total_prompt_tokens"].(int64) != 150 {
+	if mustInt(t, stats, "total_prompt_tokens") != 150 {
 		t.Fatalf("total_prompt_tokens=%v", stats["total_prompt_tokens"])
 	}
-	if stats["total_cached_tokens"].(int64) != 70 {
+	if mustInt(t, stats, "total_cached_tokens") != 70 {
 		t.Fatalf("total_cached_tokens=%v", stats["total_cached_tokens"])
 	}
-	if stats["total_input_tokens"].(int64) != 80 {
+	if mustInt(t, stats, "total_input_tokens") != 80 {
 		t.Fatalf("total_input_tokens=%v", stats["total_input_tokens"])
 	}
-	if got := stats["cache_hit_pct"].(float64); got < 46 || got > 47 {
+	if got := mustFloat(t, stats, "cache_hit_pct"); got < 46 || got > 47 {
 		t.Fatalf("cache_hit_pct=%v", got)
 	}
-	if stats["lifetime_cached_tokens"].(int64) != 70 {
+	if mustInt(t, stats, "lifetime_cached_tokens") != 70 {
 		t.Fatalf("lifetime_cached_tokens=%v", stats["lifetime_cached_tokens"])
 	}
 
@@ -182,13 +182,13 @@ func TestGetStatsTokenBreakdown(t *testing.T) {
 	if !ok || len(byModel) != 2 {
 		t.Fatalf("token_by_model=%v", stats["token_by_model"])
 	}
-	if byModel[0]["model"].(string) != "qwen" {
+	if mustString(t, byModel[0], "model") != "qwen" {
 		t.Fatalf("first model=%v (expected qwen, largest by tokens)", byModel[0]["model"])
 	}
-	if byModel[0]["input_tokens"].(int64) != 40 || byModel[0]["cached_tokens"].(int64) != 60 {
+	if mustInt(t, byModel[0], "input_tokens") != 40 || mustInt(t, byModel[0], "cached_tokens") != 60 {
 		t.Fatalf("qwen breakdown=%v", byModel[0])
 	}
-	if got := byModel[0]["cache_hit_pct"].(float64); got < 60 || got > 60.01 {
+	if got := mustFloat(t, byModel[0], "cache_hit_pct"); got < 60 || got > 60.01 {
 		t.Fatalf("qwen cache_hit_pct=%v", got)
 	}
 }
@@ -225,7 +225,7 @@ func TestGetStatsIgnoresLiveRequestsInErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get stats: %v", err)
 	}
-	if stats["errors_count"].(int64) != 0 {
+	if mustInt(t, stats, "errors_count") != 0 {
 		t.Fatalf("errors_count=%v", stats["errors_count"])
 	}
 }
@@ -270,19 +270,19 @@ func TestGetStatsRespectsFilters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get stats: %v", err)
 	}
-	if stats["total_requests"].(int64) != 1 {
+	if mustInt(t, stats, "total_requests") != 1 {
 		t.Fatalf("filtered total_requests=%v", stats["total_requests"])
 	}
-	if stats["matching_total_requests"].(int64) != 1 {
+	if mustInt(t, stats, "matching_total_requests") != 1 {
 		t.Fatalf("matching_total_requests=%v", stats["matching_total_requests"])
 	}
-	if stats["total_tokens"].(int64) != 60 {
+	if mustInt(t, stats, "total_tokens") != 60 {
 		t.Fatalf("filtered total_tokens=%v", stats["total_tokens"])
 	}
-	if stats["matching_total_tokens"].(int64) != 60 {
+	if mustInt(t, stats, "matching_total_tokens") != 60 {
 		t.Fatalf("matching_total_tokens=%v", stats["matching_total_tokens"])
 	}
-	if stats["streaming_requests"].(int64) != 1 {
+	if mustInt(t, stats, "streaming_requests") != 1 {
 		t.Fatalf("filtered streaming_requests=%v", stats["streaming_requests"])
 	}
 }
@@ -362,10 +362,10 @@ func TestGetStatsStatusClassFilter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get stats: %v", err)
 	}
-	if stats["total_requests"].(int64) != 1 {
+	if mustInt(t, stats, "total_requests") != 1 {
 		t.Fatalf("5xx total_requests=%v", stats["total_requests"])
 	}
-	if stats["errors_count"].(int64) != 1 {
+	if mustInt(t, stats, "errors_count") != 1 {
 		t.Fatalf("5xx errors_count=%v", stats["errors_count"])
 	}
 }

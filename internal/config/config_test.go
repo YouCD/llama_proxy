@@ -17,17 +17,16 @@ func LoadYAMLForTest(t *testing.T, content string) error {
 	return err
 }
 
-// writeInclude 在 dir 下写入文件并返回绝对路径。
-func writeInclude(t *testing.T, dir, name, content string) string {
+// writeInclude 在 dir 下写入文件。
+func writeInclude(t *testing.T, dir, name, content string) {
 	t.Helper()
 	p := filepath.Join(dir, name)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 		t.Fatalf("mkdir %s: %v", filepath.Dir(p), err)
 	}
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		t.Fatalf("write %s: %v", name, err)
 	}
-	return p
 }
 
 // writeInline 将主配置内容写入 dir/config.yaml 并返回其路径。

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,16 +14,18 @@ import (
 
 // modelsServer 启动一个假 OpenAI /v1/models 服务，返回固定的模型 ID 列表。
 // 端口即就绪地址端口，供 launchSlot 按端口接管真实监听进程（resolveServerPID）。
-func modelsServer(t *testing.T, ids ...string) (baseURL string, cleanup func()) {
+func modelsServer(t *testing.T, ids ...string) string {
 	t.Helper()
-	body := `{"object":"list","data":[`
+	var sb strings.Builder
+	sb.WriteString(`{"object":"list","data":[`)
 	for i, id := range ids {
 		if i > 0 {
-			body += ","
+			sb.WriteString(",")
 		}
-		body += fmt.Sprintf(`{"id":%q}`, id)
+		sb.WriteString(fmt.Sprintf(`{"id":%q}`, id))
 	}
-	body += `]}`
+	sb.WriteString(`]}`)
+	body := sb.String()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/models" {
 			http.NotFound(w, r)
@@ -32,7 +35,7 @@ func modelsServer(t *testing.T, ids ...string) (baseURL string, cleanup func()) 
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(srv.Close)
-	return srv.URL, func() {}
+	return srv.URL
 }
 
 // TestAdoptWithAliasModelField 回归：调度条目 key 与后端服务 ID（alias）不同时，
@@ -40,7 +43,7 @@ func modelsServer(t *testing.T, ids ...string) (baseURL string, cleanup func()) 
 // 对应生产场景：多副本 qwen3.8-27b-coder390-8000/-8001 共享 alias
 // qwen3.8-27b-coder390，重启 llama_proxy 后应接管而非杀进程重载。
 func TestAdoptWithAliasModelField(t *testing.T) {
-	baseURL, _ := modelsServer(t, "the-alias")
+	baseURL := modelsServer(t, "the-alias")
 	cfg := &config.SchedulingConfig{
 		Models: map[string]config.ProcessConfig{
 			"the-model-8000": {
@@ -71,7 +74,7 @@ func TestAdoptWithAliasModelField(t *testing.T) {
 // 身份校验按 key 比对失败，放弃接管、改为启动新进程（即修复前的行为）。
 // 该用例证明 model 字段确实是接管成功的关键。
 func TestAdoptFailsWithoutModelField(t *testing.T) {
-	baseURL, _ := modelsServer(t, "the-alias")
+	baseURL := modelsServer(t, "the-alias")
 	cfg := &config.SchedulingConfig{
 		Models: map[string]config.ProcessConfig{
 			"the-model-8000": {
@@ -108,8 +111,8 @@ func TestAdoptFailsWithoutModelField(t *testing.T) {
 // TestStartAdoptsAliasModels 端到端：Start() 加载默认 background 组时，alias 与 key
 // 不同（配置 model 字段）的成员被接管而非重新加载——全部就绪且不启动新进程。
 func TestStartAdoptsAliasModels(t *testing.T) {
-	base8000, _ := modelsServer(t, "shared-alias")
-	base8001, _ := modelsServer(t, "shared-alias")
+	base8000 := modelsServer(t, "shared-alias")
+	base8001 := modelsServer(t, "shared-alias")
 	cfg := &config.SchedulingConfig{
 		Models: map[string]config.ProcessConfig{
 			"shared-alias-8000": {Mode: config.ModeBackground, Command: sleepCommand, ReadinessURL: base8000 + "/v1/models", Model: "shared-alias", Autostart: true},
@@ -142,7 +145,7 @@ func TestStartAdoptsAliasModels(t *testing.T) {
 // TestAdoptRejectsWrongModel 安全性回归：端口上运行的是另一个模型（服务 ID 与期望
 // 不符）时仍拒绝接管，避免误接管恰好占用端口的无关服务。
 func TestAdoptRejectsWrongModel(t *testing.T) {
-	baseURL, _ := modelsServer(t, "some-other-model")
+	baseURL := modelsServer(t, "some-other-model")
 	cfg := &config.SchedulingConfig{
 		Models: map[string]config.ProcessConfig{
 			"my-model": {

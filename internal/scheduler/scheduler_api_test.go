@@ -82,7 +82,7 @@ func TestProcessLogFileCaptured(t *testing.T) {
 	}
 	sw := config.SwitchConfig{DrainTimeout: time.Millisecond, KillTimeout: time.Millisecond, StartupTimeout: 500 * time.Millisecond}
 	s := New(cfg, time.Hour, sw, &http.Client{})
-	s.SetProbe(fakeProbe(0))
+	s.SetProbe(fakeProbe())
 	ctx := context.Background()
 
 	// 用真实命令写入 stdout/stderr，验证日志文件接管。
@@ -115,7 +115,7 @@ func TestOpenProcessLogEmpty(t *testing.T) {
 }
 
 // TestProcessLogPath 验证日志路径默认规则：<LogDir>/<模型ID>.log；LogDir 为空
-//（含纯空白）时返回空串（按“无日志”处理）。
+// （含纯空白）时返回空串（按“无日志”处理）。
 func TestProcessLogPath(t *testing.T) {
 	if got := processLogPath("./data/logs", "inkling-2-mini"); got != filepath.Join("./data/logs", "inkling-2-mini.log") {
 		t.Fatalf("processLogPath = %q", got)
@@ -252,12 +252,10 @@ func TestMarkSlotReadyConcurrent(t *testing.T) {
 	s.mu.Unlock()
 
 	var wg sync.WaitGroup
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 20 {
+		wg.Go(func() {
 			s.markSlotReady("coding-model")
-		}()
+		})
 	}
 	wg.Wait()
 	select {
@@ -334,7 +332,7 @@ func TestLocalNodesStableOrder(t *testing.T) {
 		t.Fatalf("LocalNodes order = %v, want [bg-model resident-model]", got)
 	}
 	// 反复调用 200 次，顺序必须恒定（map 迭代随机顺序会在两种排列间抖动）。
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		nodes := s.LocalNodes()
 		if len(nodes) != 2 || nodes[0].ModelID != "bg-model" || nodes[1].ModelID != "resident-model" {
 			t.Fatalf("iteration %d: LocalNodes order unstable = %v", i, nodes)

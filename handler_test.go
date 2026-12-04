@@ -54,7 +54,7 @@ func TestHandleModels(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
 	svc.handleModels(rec, req)
 
 	if rec.Code != http.StatusOK {
@@ -97,10 +97,7 @@ func TestMonitorModelsEndpointViaAPI(t *testing.T) {
 	proxy := httptest.NewServer(svc)
 	defer proxy.Close()
 
-	resp, err := proxy.Client().Get(proxy.URL + "/_proxy/models")
-	if err != nil {
-		t.Fatalf("get models: %v", err)
-	}
+	resp := getWithContext(t, proxy.Client(), proxy.URL+"/_proxy/models")
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d", resp.StatusCode)
@@ -129,7 +126,7 @@ func TestParseRequestFilterStatusClasses(t *testing.T) {
 		{"garbage", 0, ""},
 	}
 	for _, tc := range cases {
-		req := httptest.NewRequest(http.MethodGet, "/_proxy/requests?status="+tc.status, nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/_proxy/requests?status="+tc.status, nil)
 		f := parseRequestFilter(req)
 		if f.StatusCode != tc.wantCode || f.StatusClass != tc.wantClass {
 			t.Fatalf("status=%q: code=%d class=%q, want code=%d class=%q",

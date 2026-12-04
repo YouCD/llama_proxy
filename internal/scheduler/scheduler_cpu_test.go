@@ -21,7 +21,7 @@ func TestCPUBackgroundSurvivesCodingSwitch(t *testing.T) {
 	}
 	sw := config.SwitchConfig{DrainTimeout: time.Millisecond, KillTimeout: time.Millisecond, StartupTimeout: 500 * time.Millisecond}
 	s := New(cfg, time.Hour, sw, &http.Client{})
-	s.SetProbe(fakeProbe(0))
+	s.SetProbe(fakeProbe())
 	ctx := context.Background()
 	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
@@ -79,7 +79,7 @@ func TestCPUBackgroundEnsureDuringCodingLease(t *testing.T) {
 	}
 	sw := config.SwitchConfig{DrainTimeout: time.Millisecond, KillTimeout: time.Millisecond, StartupTimeout: 500 * time.Millisecond}
 	s := New(cfg, time.Hour, sw, &http.Client{})
-	s.SetProbe(fakeProbe(0))
+	s.SetProbe(fakeProbe())
 	ctx := context.Background()
 	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)

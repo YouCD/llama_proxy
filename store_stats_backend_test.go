@@ -142,26 +142,26 @@ func TestGetStatsByBackend(t *testing.T) {
 		t.Fatalf("missing group: %v", items)
 	}
 
-	if gpu1["requests"].(int64) != 2 {
+	if mustInt(t, gpu1, "requests") != 2 {
 		t.Fatalf("gpu1 requests=%v", gpu1["requests"])
 	}
-	if gpu1["errors_count"].(int64) != 1 {
+	if mustInt(t, gpu1, "errors_count") != 1 {
 		t.Fatalf("gpu1 errors=%v", gpu1["errors_count"])
 	}
-	if gpu1["total_tokens"].(int64) != 165 {
+	if mustInt(t, gpu1, "total_tokens") != 165 {
 		t.Fatalf("gpu1 total_tokens=%v", gpu1["total_tokens"])
 	}
-	if gpu1["streaming_requests"].(int64) != 1 {
+	if mustInt(t, gpu1, "streaming_requests") != 1 {
 		t.Fatalf("gpu1 streaming=%v", gpu1["streaming_requests"])
 	}
 
-	if gpu2["requests"].(int64) != 1 {
+	if mustInt(t, gpu2, "requests") != 1 {
 		t.Fatalf("gpu2 requests=%v", gpu2["requests"])
 	}
-	if gpu2["errors_count"].(int64) != 0 {
+	if mustInt(t, gpu2, "errors_count") != 0 {
 		t.Fatalf("gpu2 errors=%v", gpu2["errors_count"])
 	}
-	if gpu2["total_tokens"].(int64) != 10 {
+	if mustInt(t, gpu2, "total_tokens") != 10 {
 		t.Fatalf("gpu2 total_tokens=%v", gpu2["total_tokens"])
 	}
 }

@@ -17,7 +17,7 @@ import (
 // 用于手工构造状态文件里的"保留进程已退出"快照。
 func deadPID(t *testing.T) int {
 	t.Helper()
-	cmd := exec.Command("sleep", "30")
+	cmd := exec.CommandContext(t.Context(), "sleep", "30")
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start sleep: %v", err)
 	}
@@ -56,7 +56,7 @@ func fastSwitch() config.SwitchConfig {
 // 新逻辑：coding 态退出持久化状态，重启后接管 coding 进程直接恢复 coding 态，
 // 不拉 background 组。
 func TestRestartRestoresCodingState(t *testing.T) {
-	baseCoding, _ := modelsServer(t, "coder") // coding 实例（占端口的长驻服务）
+	baseCoding := modelsServer(t, "coder") // coding 实例（占端口的长驻服务）
 	cfg := &config.SchedulingConfig{
 		Models: map[string]config.ProcessConfig{
 			"coder": {
@@ -137,8 +137,8 @@ func TestRestartRestoresCodingState(t *testing.T) {
 // TestRestartRestoresBackgroundState 回归：重启前是 background 组态时，重启后保留的
 // 成员按 PID 接管（不重新加载），不进入 coding 态。
 func TestRestartRestoresBackgroundState(t *testing.T) {
-	baseA, _ := modelsServer(t, "model-a")
-	baseB, _ := modelsServer(t, "model-b")
+	baseA := modelsServer(t, "model-a")
+	baseB := modelsServer(t, "model-b")
 	cfg := &config.SchedulingConfig{
 		Models: map[string]config.ProcessConfig{
 			"model-a-8000": {Mode: config.ModeBackground, ReadinessURL: baseA + "/v1/models", Model: "model-a", Autostart: true},
@@ -239,7 +239,7 @@ func TestRestartCodingFallsBackWhenProcessDead(t *testing.T) {
 // 保留成员进程已死，端口被一个服务相同模型 ID 的陌生进程占用（如手动拉起的 vLLM）。
 // 仅按模型 ID 校验的旧逻辑会误接管；严格清单按 PID 校验必须拒绝接管、改拉新进程。
 func TestRestartAdoptionRejectsStranger(t *testing.T) {
-	base, _ := modelsServer(t, "coder") // 陌生服务：与期望模型 ID 相同，但 PID 不是保留进程
+	base := modelsServer(t, "coder") // 陌生服务：与期望模型 ID 相同，但 PID 不是保留进程
 	cfg := &config.SchedulingConfig{
 		Models: map[string]config.ProcessConfig{
 			"coder-8000": {
@@ -319,7 +319,7 @@ func TestRestartRestoresSleepingMember(t *testing.T) {
 // TestSaveStateRoundTrip saveState 持久化当前状态，loadState 读回：模式、租约锚点、
 // 槽位 PID 快照一致。
 func TestSaveStateRoundTrip(t *testing.T) {
-	base, _ := modelsServer(t, "model-x")
+	base := modelsServer(t, "model-x")
 	cfg := &config.SchedulingConfig{
 		Models: map[string]config.ProcessConfig{
 			"model-x": {

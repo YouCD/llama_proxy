@@ -106,7 +106,7 @@ func (s *Server) testDo(t *testing.T, proxyURL string, model string) int {
 	if model == "" {
 		model = ProxyModelID
 	}
-	req, _ := http.NewRequest(http.MethodPost, proxyURL+"/v1/chat/completions",
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, proxyURL+"/v1/chat/completions",
 		strings.NewReader(`{"model":"`+model+`","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer client-key")
@@ -146,7 +146,7 @@ func TestHandleProxySchedulerPool(t *testing.T) {
 	defer proxy.Close()
 
 	// wrr 权重 2:1 → 6 个非 coding 请求应严格分为 local:4 / remote:2。
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		if code := svc.testDo(t, proxy.URL, ProxyModelID); code != http.StatusOK {
 			t.Fatalf("non-coding request #%d status=%d, want 200", i, code)
 		}
@@ -207,7 +207,7 @@ func TestHandleProxySchedulerCodingPool(t *testing.T) {
 	}
 
 	// 非 coding 请求只去 remote。
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if code := svc.testDo(t, proxy.URL, ProxyModelID); code != http.StatusOK {
 			t.Fatalf("non-coding request #%d status=%d, want 200", i, code)
 		}
@@ -306,7 +306,7 @@ func TestHandleProxySchedulerKeyIsolation(t *testing.T) {
 		if model == "" {
 			model = ProxyModelID
 		}
-		req, _ := http.NewRequest(http.MethodPost, proxy.URL+"/v1/chat/completions",
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, proxy.URL+"/v1/chat/completions",
 			strings.NewReader(`{"model":"`+model+`","messages":[]}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer client-key")
@@ -365,7 +365,7 @@ func TestHandleProxySchedulerGoClawBackground(t *testing.T) {
 	defer proxy.Close()
 
 	do := func(ua string) int {
-		req, _ := http.NewRequest(http.MethodPost, proxy.URL+"/v1/chat/completions",
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, proxy.URL+"/v1/chat/completions",
 			strings.NewReader(`{"model":"`+ProxyModelID+`","messages":[]}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer client-key")
@@ -379,13 +379,13 @@ func TestHandleProxySchedulerGoClawBackground(t *testing.T) {
 	}
 
 	// 命中规则的请求只命中本地（唯一 tool_call 节点）。
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		if code := do("GoClaw/2.1"); code != http.StatusOK {
 			t.Fatalf("GoClaw request #%d status=%d, want 200", i, code)
 		}
 	}
 	// 普通流量走全量池（local+remote，rr 各半）。
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		if code := do("curl/8.5"); code != http.StatusOK {
 			t.Fatalf("normal request #%d status=%d, want 200", i, code)
 		}

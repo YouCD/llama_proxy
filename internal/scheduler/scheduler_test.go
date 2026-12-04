@@ -32,12 +32,11 @@ func urlPortMarker(readinessURL string) string {
 	return ":" + port
 }
 
-// fakeProbe 返回一个就绪探测函数：前 attempts 次失败，之后成功。
-
-func fakeProbe(attempts int) func(context.Context, string) bool {
-	var n int64
+// fakeProbe 返回一个恒定就绪的探测函数（原子计数，可并发调用）。
+func fakeProbe() func(context.Context, string) bool {
+	var n atomic.Int64
 	return func(context.Context, string) bool {
-		return atomic.AddInt64(&n, 1) > int64(attempts)
+		return n.Add(1) > 0
 	}
 }
 
@@ -83,7 +82,7 @@ func newTestScheduler(t *testing.T, idle time.Duration) *Scheduler {
 	}
 	sw := config.SwitchConfig{DrainTimeout: time.Millisecond, KillTimeout: time.Millisecond, StartupTimeout: 500 * time.Millisecond}
 	s := New(cfg, idle, sw, &http.Client{})
-	s.SetProbe(fakeProbe(0)) // 立即就绪
+	s.SetProbe(fakeProbe()) // 立即就绪
 	return s
 }
 
@@ -157,7 +156,7 @@ func TestStartBackgroundGroupParallel(t *testing.T) {
 	}
 	sw := config.SwitchConfig{DrainTimeout: time.Millisecond, KillTimeout: time.Millisecond, StartupTimeout: 500 * time.Millisecond}
 	s := New(cfg, time.Hour, sw, &http.Client{})
-	s.SetProbe(fakeProbe(0))
+	s.SetProbe(fakeProbe())
 	ctx := context.Background()
 
 	if err := s.Start(ctx); err != nil {
@@ -198,7 +197,7 @@ func TestRestartMemberOnly(t *testing.T) {
 	}
 	sw := config.SwitchConfig{DrainTimeout: time.Millisecond, KillTimeout: time.Millisecond, StartupTimeout: 500 * time.Millisecond}
 	s := New(cfg, time.Hour, sw, &http.Client{})
-	s.SetProbe(fakeProbe(0))
+	s.SetProbe(fakeProbe())
 	ctx := context.Background()
 	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
@@ -261,5 +260,5 @@ func waitSwitchInflight(t *testing.T, s *Scheduler, target string) {
 }
 
 // TestCodingPreemptsBackgroundStartup 验证：代理启动后 background 组仍在加载
-//（永不就绪），此时 coding 请求到达应直接抢占 background 组加载，而不是排队等
+// （永不就绪），此时 coding 请求到达应直接抢占 background 组加载，而不是排队等
 // 它加载完。coding 应立即就绪，且 Start 不得把这种抢占当致命错误。
