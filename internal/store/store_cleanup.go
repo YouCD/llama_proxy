@@ -40,11 +40,6 @@ func (st *Store) Cleanup() {
 		}); err != nil {
 			log.WithCtx(context.Background()).Infof("cleanup requests failed: %v", err)
 		}
-		if err := db.RetryWrite(func() error {
-			return st.db.Exec(`DELETE FROM backend_metrics WHERE created_at < ?`, cutoffVal).Error
-		}); err != nil {
-			log.WithCtx(context.Background()).Infof("cleanup backend_metrics failed: %v", err)
-		}
 	}
 
 	rawRoot := filepath.Join(st.dataDir, "raw")

@@ -73,8 +73,6 @@ proxy:
   max_request_bytes: 1048576
   max_capture_bytes: 1048576
   request_timeout_seconds: 300
-  poll_backend_metrics: false
-  poll_interval_seconds: 30
 `
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("write config: %v", err)
@@ -102,9 +100,6 @@ proxy:
 	}
 	if cfg.Proxy.RetentionDays == nil || *cfg.Proxy.RetentionDays != 30 {
 		t.Fatalf("retention_days=%v", cfg.Proxy.RetentionDays)
-	}
-	if cfg.Proxy.PollBackendMetrics != nil && *cfg.Proxy.PollBackendMetrics {
-		t.Fatal("poll_backend_metrics should be false")
 	}
 
 	legacy := cfg.ToLegacy()
@@ -163,11 +158,5 @@ func TestLoadYAMLConfigRetentionZero(t *testing.T) {
 	}
 	if legacy := cfg.ToLegacy(); legacy.RetentionDays != 0 {
 		t.Fatalf("legacy retention_days=%d, want 0", legacy.RetentionDays)
-	}
-	if cfg.Proxy.PollBackendMetrics == nil || !*cfg.Proxy.PollBackendMetrics {
-		t.Fatalf("expected poll_backend_metrics=true")
-	}
-	if cfg.Proxy.PollInterval != 10 {
-		t.Fatalf("poll_interval=%d", cfg.Proxy.PollInterval)
 	}
 }

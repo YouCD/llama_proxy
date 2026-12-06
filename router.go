@@ -39,9 +39,9 @@ func (s *Server) newRouter() *gin.Engine {
 	pg.Any("/paths", s.apiPaths)
 	pg.Any("/client-ips", s.apiClientIPs)
 	pg.Any("/user-agents", s.apiUserAgents)
-	pg.Any("/backend-metrics", s.apiBackendMetrics)
 	pg.Any("/scheduler", s.apiScheduler)
 	pg.Any("/scheduler/switch", s.apiSchedulerSwitch)
+	pg.Any("/model-metrics", s.apiModelMetrics)
 	pg.Any("/gpu", s.apiGpu)
 	pg.Any("/request/:id", s.apiRequest)
 	// 通配保留旧版 "/raw/{id}/{request|response}" 的两段式校验（段数不对返回 400）。
@@ -95,12 +95,12 @@ func (s *Server) apiRoot(c *gin.Context) {
 			"/_proxy/request/{id}",
 			"/_proxy/raw/{id}/{request|response}",
 			"/_proxy/events",
-			"/_proxy/backend-metrics?limit=200",
 			"/_proxy/daily-stats?days=30",
 			"/_proxy/minute-stats?minutes=60",
 			"/_proxy/ui",
 			"/_proxy/scheduler",
 			"/_proxy/scheduler/switch",
+			"/_proxy/model-metrics",
 			"/_proxy/gpu",
 		},
 	})

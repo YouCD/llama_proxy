@@ -185,12 +185,6 @@ func (s *Server) reloadConfig(ctx context.Context, newLegacy config.Config, newY
 	if !sameDatabase(oldYaml, newYaml) {
 		restart = append(restart, "database")
 	}
-	if newLegacy.PollBackendMetrics != oldLegacy.PollBackendMetrics {
-		restart = append(restart, "proxy.poll_backend_metrics")
-	}
-	if newLegacy.PollInterval != oldLegacy.PollInterval {
-		restart = append(restart, "proxy.poll_interval_seconds")
-	}
 	if !sameSchedulingLaunch(processLaunch(oldYaml.Scheduling), processLaunch(newYaml.Scheduling)) {
 		restart = append(restart, "scheduling (model entries/mode/command/readiness_url/default)")
 	}

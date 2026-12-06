@@ -134,7 +134,7 @@ func TestDatabaseTypeDetection(t *testing.T) {
 func TestInitPostgreSQLDBSQL(t *testing.T) {
 	// Verify PostgreSQL DDL uses native types and no SQLite-only syntax.
 	all := strings.Join(pgDDLStatements, "\n")
-	for _, want := range []string{"TIMESTAMPTZ", "BOOLEAN", "BIGINT", "SERIAL", "DOUBLE PRECISION"} {
+	for _, want := range []string{"TIMESTAMPTZ", "BOOLEAN", "BIGINT", "DOUBLE PRECISION"} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("pg DDL missing %q", want)
 		}

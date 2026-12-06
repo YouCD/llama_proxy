@@ -232,6 +232,9 @@ func RewriteModel(body []byte, model string) ([]byte, string, error) {
 	return newBody, model, nil
 }
 
+// ParsePrometheusText 解析 Prometheus 文本 exposition，返回去除标签后的聚合指标表。
+// 同名不同标签的指标值累加（vLLM 指标常带 model_name 等标签）；
+// 直方图 _bucket 的累积值同样被聚合，但调用方一般只用 _sum/_count。
 func ParsePrometheusText(text string) map[string]float64 {
 	out := make(map[string]float64)
 	for line := range strings.SplitSeq(text, "\n") {
@@ -244,11 +247,14 @@ func ParsePrometheusText(text string) map[string]float64 {
 			continue
 		}
 		name := fields[0]
+		if i := strings.IndexByte(name, '{'); i >= 0 {
+			name = name[:i]
+		}
 		value, err := strconv.ParseFloat(fields[len(fields)-1], 64)
 		if err != nil {
 			continue
 		}
-		out[name] = value
+		out[name] += value
 	}
 	return out
 }

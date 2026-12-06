@@ -300,7 +300,9 @@ func (s *Scheduler) restartMember(ctx context.Context, id string) {
 	}
 	// 重启前同样清理端口残留监听者，避免半死服务占用端口导致新进程绑定失败。
 	s.freeOccupiedPort(ctx, readinessPort(e), s.sw.KillTimeout)
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", e.Command) //nolint:gosec // G204: e.Command 来自本地配置文件，属受信任输入
+	// 同 launchSlot：不能用 exec.CommandContext（请求触发的重启会绑定请求 ctx，
+	// 请求结束即被 Go exec 以 SIGKILL 杀掉）；进程生命周期由调度器显式管理。
+	cmd := exec.Command("/bin/sh", "-c", e.Command) //nolint:gosec // G204: e.Command 来自本地配置文件，属受信任输入
 	if f != nil {
 		cmd.Stdout = f
 		cmd.Stderr = f

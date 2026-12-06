@@ -265,7 +265,11 @@ func (s *Scheduler) launchSlot(ctx context.Context, id string) *procSlot {
 		s.freeOccupiedPort(ctx, slot.port, s.sw.KillTimeout)
 		// 加载起点：面板据此展示“加载中 Ns”实时计时与加载完成后的总耗时。
 		slot.loadStartedAt = time.Now()
-		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", e.Command) //nolint:gosec // G204: e.Command 来自本地配置文件，属受信任输入
+		// 注意：这里必须用 exec.Command 而非 exec.CommandContext——若绑定请求 ctx，
+		// 请求结束 ctx 取消时 Go 的 exec 会通过 pidfd_send_signal 向子进程发 SIGKILL
+		// （无日志、kill(2) 追踪不可见），导致模型进程"请求一完成就被杀"。
+		// 进程生命周期由调度器显式管理（stopAll/reap/killTree），与请求解耦。
+		cmd := exec.Command("/bin/sh", "-c", e.Command) //nolint:gosec // G204: e.Command 来自本地配置文件，属受信任输入
 		if f != nil {
 			cmd.Stdout = f
 			cmd.Stderr = f

@@ -184,7 +184,7 @@ func (s *Scheduler) stopSlotProcess(sl *procSlot, deadline time.Time) {
 // 并按成员级策略处理（background 成员重启，coding 进程留给下次请求重新加载）。
 // 正常切换时 stopAll 已清空 procs，不会误触。
 func (s *Scheduler) reap(ctx context.Context, id string, cmd *exec.Cmd) {
-	_ = cmd.Wait()
+	waitErr := cmd.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sl := s.procs[id]
@@ -210,13 +210,13 @@ func (s *Scheduler) reap(ctx context.Context, id string, cmd *exec.Cmd) {
 	nxt := s.recordStartupFailLocked(id)
 	n := s.failCount[id]
 	if wasReady {
-		log.WithCtx(ctx).Warnf("[scheduler] %s process crashed after ready (fail #%d)", id, n)
+		log.WithCtx(ctx).Warnf("[scheduler] %s process crashed after ready (fail #%d): %v", id, n, waitErr)
 	} else {
 		switch {
 		case nxt.IsZero():
-			log.WithCtx(ctx).Warnf("[scheduler] %s process exited before ready (fail #%d)", id, n)
+			log.WithCtx(ctx).Warnf("[scheduler] %s process exited before ready (fail #%d): %v", id, n, waitErr)
 		default:
-			log.WithCtx(ctx).Warnf("[scheduler] %s process exited before ready (fail #%d, retrying after %s)", id, n, nxt.Format(time.RFC3339))
+			log.WithCtx(ctx).Warnf("[scheduler] %s process exited before ready (fail #%d, retrying after %s): %v", id, n, nxt.Format(time.RFC3339), waitErr)
 		}
 	}
 }

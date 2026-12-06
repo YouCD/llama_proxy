@@ -69,6 +69,7 @@
           </template>
         </SectionHead>
         <GpuStats :data="gpu" :models="scheduler && scheduler.models" />
+        <ModelPerformance :data="gpu && gpu.model" />
       </section>
 
       <!-- ④ 流量统计 -->
@@ -143,6 +144,7 @@ import StatsCards from './components/StatsCards.vue'
 import TrendChart from './components/TrendChart.vue'
 import SchedulerStatus from './components/SchedulerStatus.vue'
 import GpuStats from './components/GpuStats.vue'
+import ModelPerformance from './components/ModelPerformance.vue'
 import TrafficStats from './components/TrafficStats.vue'
 import FilterPanel from './components/FilterPanel.vue'
 import RequestTable from './components/RequestTable.vue'

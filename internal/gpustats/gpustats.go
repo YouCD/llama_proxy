@@ -7,6 +7,7 @@ package gpustats
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -37,6 +38,9 @@ type Snapshot struct {
 	Error     string `json:"error,omitempty"`
 	// SampleIntervalSec 当前采样间隔（秒），供面板标题展示；0 表示未知。
 	SampleIntervalSec int `json:"sample_interval_sec,omitempty"`
+	// Model 是调用方通过 SetSidecar 挂载的附带数据（如当前 coding 模型的性能指标），
+	// 与 GPU 采样同频采集、随同一快照广播；nil 时序列化省略。
+	Model json.RawMessage `json:"model,omitempty"`
 }
 
 // Poller 周期轮询 nvidia-smi 并缓存最新快照。
@@ -47,7 +51,12 @@ type Poller struct {
 	execFn    func(context.Context) ([]byte, error) // 抽成变量便于测试替换
 	lastSig   string
 	errLogged bool
+	sidecar   func(context.Context) json.RawMessage // 每次采样附带的采集函数（可选）
 }
+
+// SetSidecar 注册采样附带采集函数：每个采样周期调用一次，结果挂到快照的
+// Model 字段，随 GPU 快照同频缓存与广播（共用 gpu_sample_interval_seconds 参数）。
+func (p *Poller) SetSidecar(fn func(context.Context) json.RawMessage) { p.sidecar = fn }
 
 // NewPoller 创建轮询器。interval 建议 1~5s。
 func NewPoller(interval time.Duration) *Poller {
@@ -106,6 +115,9 @@ func (p *Poller) tick(ctx context.Context) {
 	if d := p.interval.Load(); d > 0 {
 		snap.SampleIntervalSec = int(d / int64(time.Second))
 	}
+	if p.sidecar != nil {
+		snap.Model = p.sidecar(ctx)
+	}
 	p.latest.Store(snap)
 	if snap.Error != "" {
 		// 无 GPU / nvidia-smi 缺失是常见部署形态，只记一次日志，不刷屏。
@@ -136,6 +148,7 @@ func runSMI(ctx context.Context) ([]byte, error) {
 // Signature 返回快照的轻量签名（用于变化检测）。
 func (s *Snapshot) Signature() string {
 	var b strings.Builder
+	b.WriteString(string(s.Model))
 	b.WriteString(strconv.FormatBool(s.Available))
 	for _, g := range s.Gpus {
 		b.WriteByte(',')

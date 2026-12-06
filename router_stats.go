@@ -190,13 +190,3 @@ func (s *Server) apiUserAgents(c *gin.Context) {
 	}
 	httpx.WriteJSON(c.Writer, http.StatusOK, map[string]any{"items": items})
 }
-
-func (s *Server) apiBackendMetrics(c *gin.Context) {
-	limit := httpx.QueryInt(c.Request, "limit", 200)
-	items, err := s.store.GetBackendMetrics(limit)
-	if err != nil {
-		httpx.WriteJSON(c.Writer, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	httpx.WriteJSON(c.Writer, http.StatusOK, map[string]any{"items": items, "limit": limit})
-}

@@ -3,22 +3,16 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
 	"maps"
-	"net/http"
 	"strings"
 	"time"
 
 	"llama_proxy/internal/config"
-	"llama_proxy/internal/meta"
-
-	"github.com/youcd/toolkit/log"
 )
 
 // pool.go 汇集"后端池与调度"的胶水逻辑：
 //
 //	- 本地 background 组各成员的入池/出池同步（syncLocalBackendNodes）
-//	- 各后端 /metrics 周期性抓取入库（backendMetricsLoop）
 //	- 调度事件广播与 API Key 注入（pushSchedEvent / schedulerForwardBC）
 //
 // 核心实现在 internal/scheduler（进程调度）与 internal/balancer（负载均衡）；
@@ -134,64 +128,4 @@ func (s *Server) broadcastSchedulerStateChange() {
 	}
 	s.schedStateSig = sig
 	s.pushSchedEvent("scheduler_state", nil)
-}
-
-// backendMetricsLoop 按配置间隔抓取各后端 /metrics 并入库。
-func (s *Server) backendMetricsLoop(ctx context.Context) {
-	cfg, _ := s.snapshot()
-	ticker := time.NewTicker(cfg.PollInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			s.pollBackendMetrics(ctx)
-		}
-	}
-}
-
-// pollBackendMetrics 抓取代理池中所有后端节点的一次 /metrics。
-func (s *Server) pollBackendMetrics(ctx context.Context) {
-	// Collect all enabled backends (from the balancer list) to poll.
-	var urls []string
-	if s.balancer != nil {
-		for _, name := range s.balancer.Names() {
-			if b := s.balancer.GetBackendByName(name); b != nil {
-				urls = append(urls, strings.TrimRight(b.URL, "/"))
-			}
-		}
-	}
-	if len(urls) == 0 {
-		return
-	}
-
-	for _, u := range urls {
-		s.pollBackendMetricsURL(ctx, u)
-	}
-}
-
-// pollBackendMetricsURL 抓取单个后端的 Prometheus 指标并入库。自带 10s 短超时：
-// 共享 client 不再设整体 Timeout，避免挂死的 /metrics 端点阻塞轮询循环。
-func (s *Server) pollBackendMetricsURL(ctx context.Context, baseURL string) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	u := baseURL + "/metrics"
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 400 {
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return
-	}
-	metrics := meta.ParsePrometheusText(string(body))
-	if err := s.store.RecordBackendMetrics(baseURL, metrics); err != nil {
-		log.WithCtx(ctx).Infof("record backend metrics failed: %v", err)
-	}
 }

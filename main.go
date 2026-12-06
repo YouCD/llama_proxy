@@ -77,14 +77,14 @@ func main() {
 	// 无 GPU / nvidia-smi 缺失时返回 available=false，前端据此隐藏面板，不影响其余功能。
 	gpuPoller := gpustats.NewPoller(time.Duration(yamlCfg.Proxy.GPUSampleInterval) * time.Second)
 	gpuPoller.OnTick(s.pushGpuEvent)
+	// coding 模型性能指标作为 GPU 采样的 sidecar 同频采集（共用 gpu_sample_interval_seconds），
+	// 结果挂在快照 model 字段随 SSE 推送。
+	gpuPoller.SetSidecar(s.collectCodingModelMetrics)
 	s.gpu = gpuPoller
 	gpuPoller.Start(ctx)
 	go st.CleanupLoop(ctx)
 	// 配置文件动态加载：变更时热更新可动态项，不可热更新项保留旧值并提示重启。
 	go watchConfig(ctx, s, configPath)
-	if cfg.PollBackendMetrics {
-		go s.backendMetricsLoop(ctx)
-	}
 	if s.scheduler != nil {
 		go func() {
 			if err := s.scheduler.Start(ctx); err != nil {
@@ -147,9 +147,8 @@ func newServer(yamlCfg *config.YAMLConfig, cfg config.Config, st *store.Store, b
 		balancer:       backendBalancer,
 		staticBackends: yamlCfg.Backends.List,
 		inflight:       make(map[string]*inflightInfo),
-		// 不设 client.Timeout：代理请求超时经 Server.requestTimeout 包装请求 ctx（可热更新）；
-		// 后端 /metrics 抓取自带短超时（pollBackendMetricsURL）。改共享 client 字段与在途
-		// client.Do 并发竞争，不可热改。
+		// 不设 client.Timeout：代理请求超时经 Server.requestTimeout 包装请求 ctx（可热更新）。
+		// 改共享 client 字段与在途 client.Do 并发竞争，不可热改。
 		client:    &http.Client{Transport: transport},
 		hub:       events.New(),
 		startedAt: time.Now(),

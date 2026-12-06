@@ -344,14 +344,6 @@ var sqliteDDLStatements = []string{
 	`CREATE INDEX IF NOT EXISTS idx_requests_created_at ON requests(created_at DESC);`,
 	`CREATE INDEX IF NOT EXISTS idx_requests_path ON requests(path);`,
 	`CREATE INDEX IF NOT EXISTS idx_requests_status_code ON requests(status_code);`,
-	`CREATE TABLE IF NOT EXISTS backend_metrics (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		created_at DATETIME NOT NULL,
-		backend_url TEXT NOT NULL,
-		metric_name TEXT NOT NULL,
-		metric_value REAL NOT NULL
-	);`,
-	`CREATE INDEX IF NOT EXISTS idx_backend_metrics_created_at ON backend_metrics(created_at DESC);`,
 }
 
 var pgDDLStatements = []string{
@@ -386,14 +378,6 @@ var pgDDLStatements = []string{
 	`CREATE INDEX IF NOT EXISTS idx_requests_created_at ON requests(created_at DESC);`,
 	`CREATE INDEX IF NOT EXISTS idx_requests_path ON requests(path);`,
 	`CREATE INDEX IF NOT EXISTS idx_requests_status_code ON requests(status_code);`,
-	`CREATE TABLE IF NOT EXISTS backend_metrics (
-		id SERIAL PRIMARY KEY,
-		created_at TIMESTAMPTZ NOT NULL,
-		backend_url TEXT NOT NULL,
-		metric_name TEXT NOT NULL,
-		metric_value DOUBLE PRECISION NOT NULL
-	);`,
-	`CREATE INDEX IF NOT EXISTS idx_backend_metrics_created_at ON backend_metrics(created_at DESC);`,
 }
 
 func initSQLiteDB(db Database) error {
