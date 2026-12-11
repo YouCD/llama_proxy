@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"llama_proxy/internal/config"
+
+	"github.com/youcd/toolkit/log"
 )
 
 // 静态错误：动态上下文（模型 ID、规则名）经 %w 包装附加。
@@ -119,12 +122,17 @@ func (s *Server) selectScheduledModel(ctx context.Context, modelID string, entry
 		return nil, statusErrf(http.StatusServiceUnavailable,
 			"model %q not ready: coding model is active (lease), retry later", modelID)
 	}
+	// 等待本地模型就绪（可能耗时较久：拉起进程/切模型），单独打印便于追溯切换耗时。
+	readyStart := time.Now()
+	log.WithCtx(ctx).Infow("waiting model ready", "model", modelID)
 	ready, rerr := s.scheduler.EnsureModel(ctx, modelID)
 	if rerr != nil {
 		return nil, fmt.Errorf("ensure model %s: %w", modelID, rerr)
 	}
 	select {
 	case <-ready:
+		log.WithCtx(ctx).Infow("model ready",
+			"model", modelID, "wait_ms", time.Since(readyStart).Milliseconds())
 	case <-ctx.Done():
 		return nil, fmt.Errorf("%w: %s", errModelReadyTimeout, modelID)
 	}

@@ -16,25 +16,24 @@ import (
 	"github.com/youcd/toolkit/log"
 )
 
+// reqOutcome 收集一次请求的终态：各退出分支填写，由 handleProxy 的 defer 统一打一条
+// "request finished" 兜底日志，保证每个到达代理的请求都有终态日志。request_id 由
+// log.WithCtx(ctx) 自动附加，无需在消息里重复。
+type reqOutcome struct {
+	outcome          string // success / backend_failed / backend_non_200 / rejected_* / select_failed
+	status           int
+	model            string
+	backend          string
+	tried            int
+	err              string
+	firstByteMs      float64
+	promptTokens     int64
+	completionTokens int64
+}
+
 func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
-	// 请求开始时取一份配置快照，处理期间配置热更新不影响本请求的判定。
-	cfg, _ := s.snapshot()
-	// 校验客户端 API Key（如果已配置）
-	if cfg.APIKey != "" {
-		clientAuth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if clientAuth != "Bearer "+cfg.APIKey {
-			httpx.WriteJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized", "message": "missing or invalid api_key"})
-			return
-		}
-	}
-	if r.URL.Path == "/v1/models" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		s.handleModels(w, r)
-		return
-	}
-	if !s.shouldRecordProxy(r.URL.Path) {
-		httpx.WriteJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
-		return
-	}
+	// request_id / 请求上下文放到最顶部：连前置校验的拒绝（鉴权/路径/体积/读体）也能按
+	// request_id 追溯；log.WithCtx(ctx) 会自动给每条日志附加 {"request_id":...}。
 	started := time.Now()
 	requestID := httpx.NewID()
 	clientIP := httpx.ClientIP(r)
@@ -50,7 +49,48 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		defer timeoutCancel()
 	}
 
+	// 终态兜底日志：各退出分支填 oc，defer 统一打一条 request finished；
+	// /v1/models 等监控端点不填 outcome，故不打。
+	oc := &reqOutcome{}
+	defer func() {
+		if oc.outcome == "" {
+			return
+		}
+		l := log.WithCtx(ctx)
+		if oc.outcome == "success" {
+			l.Infow("request finished",
+				"outcome", oc.outcome, "status", oc.status, "model", oc.model, "backend", oc.backend,
+				"tried", oc.tried, "total_ms", time.Since(started).Milliseconds(),
+				"first_byte_ms", int64(oc.firstByteMs), "prompt_tokens", oc.promptTokens, "completion_tokens", oc.completionTokens)
+		} else {
+			l.Warnw("request finished",
+				"outcome", oc.outcome, "status", oc.status, "model", oc.model, "backend", oc.backend,
+				"tried", oc.tried, "total_ms", time.Since(started).Milliseconds(), "err", oc.err)
+		}
+	}()
+
+	// 请求开始时取一份配置快照，处理期间配置热更新不影响本请求的判定。
+	cfg, _ := s.snapshot()
+	// 校验客户端 API Key（如果已配置）
+	if cfg.APIKey != "" {
+		clientAuth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if clientAuth != "Bearer "+cfg.APIKey {
+			oc.outcome, oc.status, oc.err = "rejected_auth", http.StatusUnauthorized, "missing or invalid api_key"
+			httpx.WriteJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized", "message": "missing or invalid api_key"})
+			return
+		}
+	}
+	if r.URL.Path == "/v1/models" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		s.handleModels(w, r)
+		return
+	}
+	if !s.shouldRecordProxy(r.URL.Path) {
+		oc.outcome, oc.status, oc.err = "rejected_path", http.StatusNotFound, "path not in record_paths"
+		httpx.WriteJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+		return
+	}
 	if cfg.MaxRequestBytes > 0 && r.ContentLength > cfg.MaxRequestBytes {
+		oc.outcome, oc.status, oc.err = "rejected_size", http.StatusRequestEntityTooLarge, "request is too large"
 		httpx.WriteJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "request is too large"})
 		return
 	}
@@ -64,23 +104,28 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			code = http.StatusRequestEntityTooLarge
 		}
 		httpx.WriteJSON(w, code, map[string]any{"error": err.Error()})
+		oc.outcome, oc.status, oc.err = "rejected_body", code, err.Error()
 		return
 	}
 
 	isStreaming, detectedModel := meta.DetectRequestMeta(originalBody)
 	// 请求到达即打印（selectBackend 可能阻塞等待模型加载/切换，不能等转发前才打，
 	// 否则"谁在什么时间触发了模型切换"无法从日志追溯）。
-	log.WithCtx(ctx).Infof("request received: id=%s method=%s path=%s client=%s model=%s stream=%v ua=%q",
-		requestID, r.Method, r.URL.Path, clientIP, detectedModel, isStreaming, r.UserAgent())
+	log.WithCtx(ctx).Infow("request received",
+		"method", r.Method, "path", r.URL.Path, "client", clientIP, "model", detectedModel,
+		"stream", isStreaming, "ua", r.UserAgent())
 	firstCand, trimmedQuery, nextBackend, err := s.selectBackend(ctx, w, r, detectedModel)
 	if err != nil {
 		code := http.StatusBadRequest
 		if se, ok := errors.AsType[*statusError](err); ok {
 			code = se.code
 		}
+		oc.outcome, oc.status, oc.err = "select_failed", code, err.Error()
 		httpx.WriteJSON(w, code, map[string]any{"error": err.Error(), "request_id": requestID})
 		return
 	}
+	log.WithCtx(ctx).Infow("backend selected",
+		"model", detectedModel, "backend", firstCand.url, "sched_model", firstCand.schedModel)
 
 	s.active.Add(1)
 	s.hub.BroadcastWithType("active", map[string]any{"active_connections": s.active.Load(), "time": time.Now().UTC()})
@@ -124,7 +169,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		s.scheduler.ModelEnter(schedModel)
 	}
 
-	resp, cand, reqModel, body, ok := s.forwardWithFailover(ctx, w, r, requestID, clientIP, trimmedQuery, isStreaming, firstCand, nextBackend, originalBody, detectedModel, started)
+	resp, cand, reqModel, body, ok := s.forwardWithFailover(ctx, w, r, requestID, clientIP, trimmedQuery, isStreaming, firstCand, nextBackend, originalBody, detectedModel, started, oc)
 	if !ok {
 		return
 	}
@@ -134,12 +179,12 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 
 	defer func() { _ = resp.Body.Close() }()
 
-	s.finishProxySuccess(ctx, w, r, resp, requestID, isStreaming, reqModel, started, inflightEntry, cand, cfg.MaxCaptureBytes)
+	s.finishProxySuccess(ctx, w, r, resp, requestID, isStreaming, reqModel, started, inflightEntry, cand, cfg.MaxCaptureBytes, oc)
 }
 
 // finishProxySuccess 成功转发的收尾：复制响应头与状态码、流式/普通拷贝响应体并采样、
 // 保存原始载荷、解析响应元信息、写库并广播请求完成事件。
-func (s *Server) finishProxySuccess(ctx context.Context, w http.ResponseWriter, r *http.Request, resp *http.Response, requestID string, isStreaming bool, reqModel string, started time.Time, inflightEntry *inflightInfo, cand *backendCandidate, maxCaptureBytes int64) {
+func (s *Server) finishProxySuccess(ctx context.Context, w http.ResponseWriter, r *http.Request, resp *http.Response, requestID string, isStreaming bool, reqModel string, started time.Time, inflightEntry *inflightInfo, cand *backendCandidate, maxCaptureBytes int64, oc *reqOutcome) {
 	for k, vals := range resp.Header {
 		if httpx.IsHopByHopHeader(k) {
 			continue
@@ -176,13 +221,13 @@ func (s *Server) finishProxySuccess(ctx context.Context, w http.ResponseWriter, 
 		copied, firstByteMs, err = streamCopy(w, resp.Body, capturer, started)
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
-		log.WithCtx(ctx).Infof("copy response failed req=%s: %v", requestID, err)
+		log.WithCtx(ctx).Warnw("copy response failed", "error", err.Error())
 	}
 
 	respBytes := capturer.Bytes()
 	respRawPath, saveErr := s.store.SaveRawPayload(requestID, "response", respBytes)
 	if saveErr != nil {
-		log.WithCtx(ctx).Infof("save response raw failed: %v", saveErr)
+		log.WithCtx(ctx).Warnw("save response raw failed", "error", saveErr.Error())
 	}
 
 	parsed := meta.ParseResponseMeta(resp.Header, respBytes)
@@ -212,7 +257,7 @@ func (s *Server) finishProxySuccess(ctx context.Context, w http.ResponseWriter, 
 		ChunksCount:        chunks,
 		ResponseRawPath:    respRawPath,
 	}); err != nil {
-		log.WithCtx(ctx).Infof("finish request failed: %v", err)
+		log.WithCtx(ctx).Warnw("finish request failed", "error", err.Error())
 	}
 
 	s.hub.BroadcastWithType("request", map[string]any{
@@ -234,6 +279,13 @@ func (s *Server) finishProxySuccess(ctx context.Context, w http.ResponseWriter, 
 		"backend_url":          cand.url,
 		"active_connections":   s.active.Load(),
 	})
+
+	// 记录成功终态，由 handleProxy 的 defer 打 request finished。
+	oc.outcome, oc.status, oc.model = "success", resp.StatusCode, finalModel
+	oc.backend, oc.tried = cand.url, 1
+	oc.firstByteMs = firstByteMs
+	oc.promptTokens = parsed.PromptTokens
+	oc.completionTokens = parsed.CompletionTok
 }
 
 // forwardWithFailover 转发请求并自动故障转移：当前后端失败（连接错误，或响应体写出
@@ -241,7 +293,7 @@ func (s *Server) finishProxySuccess(ctx context.Context, w http.ResponseWriter, 
 // 每个后端的请求结果按后端分组返回给客户端：全部连接错误时返回 502；最后一次是非
 // 200 响应时沿用该状态码，响应体中列出每个后端的状态/响应体或错误。成功时返回响应
 // 与命中候选；失败（已写入响应）时 ok=false。
-func (s *Server) forwardWithFailover(ctx context.Context, w http.ResponseWriter, r *http.Request, requestID, clientIP, trimmedQuery string, isStreaming bool, firstCand *backendCandidate, nextBackend func(map[string]bool) *backendCandidate, originalBody []byte, initialModel string, started time.Time) (*http.Response, *backendCandidate, string, []byte, bool) {
+func (s *Server) forwardWithFailover(ctx context.Context, w http.ResponseWriter, r *http.Request, requestID, clientIP, trimmedQuery string, isStreaming bool, firstCand *backendCandidate, nextBackend func(map[string]bool) *backendCandidate, originalBody []byte, initialModel string, started time.Time, oc *reqOutcome) (*http.Response, *backendCandidate, string, []byte, bool) {
 	// 转发请求：当前后端失败（连接错误，或响应体写出前返回非 200 状态码）时自动尝试
 	// 下一个未试过的后端，直到成功或候选耗尽。候选耗尽时把每个后端的请求结果按后端
 	// 分组返回给客户端：全部连接错误时返回 502；最后一次是非 200 响应时沿用该状态码，
@@ -265,8 +317,8 @@ func (s *Server) forwardWithFailover(ctx context.Context, w http.ResponseWriter,
 				reqModel = newModel
 			}
 		}
-		log.WithCtx(ctx).Infof("forwarding request: id=%s backend=%s model=%s stream=%v",
-			requestID, cand.url, reqModel, isStreaming)
+		log.WithCtx(ctx).Infow("forwarding request",
+			"backend", cand.url, "model", reqModel, "stream", isStreaming)
 
 		target := cand.url + buildProxyPath(cand.url, r.URL.Path)
 		if trimmedQuery != "" {
@@ -274,6 +326,7 @@ func (s *Server) forwardWithFailover(ctx context.Context, w http.ResponseWriter,
 		}
 		outReq, rerr := http.NewRequestWithContext(ctx, r.Method, target, bytes.NewReader(body)) //nolint:gosec // G704: 主机部分来自本地配置 backends.list（受信任），客户端只提供路径/查询串
 		if rerr != nil {
+			oc.outcome, oc.status, oc.err = "backend_failed", http.StatusInternalServerError, rerr.Error()
 			httpx.WriteJSON(w, http.StatusInternalServerError, map[string]any{"error": rerr.Error()})
 			return nil, nil, "", nil, false
 		}
@@ -298,8 +351,8 @@ func (s *Server) forwardWithFailover(ctx context.Context, w http.ResponseWriter,
 				Error: err.Error(),
 			})
 			if nb := nextBackend(tried); nb != nil {
-				log.WithCtx(ctx).Infof("backend request failed, failing over: id=%s failed=%s err=%v next=%s",
-					requestID, cand.url, err, nb.url)
+				log.WithCtx(ctx).Warnw("backend request failed, failing over",
+					"failed", cand.url, "error", err.Error(), "next", nb.url)
 				tried[candidateKey(nb)] = true
 				cand = nb
 				continue
@@ -309,6 +362,8 @@ func (s *Server) forwardWithFailover(ctx context.Context, w http.ResponseWriter,
 			// 每个后端的失败原因按后端分组返回给客户端。
 			s.recordRequest(ctx, requestID, started, r, clientIP, trimmedQuery, isStreaming, cand, reqModel, body)
 			_ = s.store.FinishRequest(requestID, model.RequestRecord{Model: reqModel, StatusCode: 502, ErrorText: lastErr.Error(), TotalMs: total})
+			oc.outcome, oc.status, oc.model = "backend_failed", http.StatusBadGateway, reqModel
+			oc.backend, oc.tried, oc.err = cand.url, len(attempts), lastErr.Error()
 			httpx.WriteJSON(w, http.StatusBadGateway, map[string]any{
 				"error":      "all backends failed",
 				"request_id": requestID,
@@ -328,8 +383,8 @@ func (s *Server) forwardWithFailover(ctx context.Context, w http.ResponseWriter,
 				Truncated:  truncated,
 			})
 			if nb := nextBackend(tried); nb != nil {
-				log.WithCtx(ctx).Infof("backend returned %d, failing over: id=%s failed=%s next=%s",
-					resp.StatusCode, requestID, cand.url, nb.url)
+				log.WithCtx(ctx).Warnw("backend returned non-200, failing over",
+					"status", resp.StatusCode, "failed", cand.url, "next", nb.url)
 				_ = resp.Body.Close()
 				tried[candidateKey(nb)] = true
 				cand = nb
@@ -340,6 +395,8 @@ func (s *Server) forwardWithFailover(ctx context.Context, w http.ResponseWriter,
 			total := float64(time.Since(started).Milliseconds())
 			s.recordRequest(ctx, requestID, started, r, clientIP, trimmedQuery, isStreaming, cand, reqModel, body)
 			_ = s.store.FinishRequest(requestID, model.RequestRecord{Model: reqModel, StatusCode: resp.StatusCode, TotalMs: total})
+			oc.outcome, oc.status, oc.model = "backend_non_200", resp.StatusCode, reqModel
+			oc.backend, oc.tried = cand.url, len(attempts)
 			_ = resp.Body.Close()
 			httpx.WriteJSON(w, resp.StatusCode, map[string]any{
 				"error":      "all backends returned non-200",
@@ -428,7 +485,7 @@ func statusErrf(code int, format string, args ...any) error {
 func (s *Server) recordRequest(ctx context.Context, requestID string, started time.Time, r *http.Request, clientIP, trimmedQuery string, isStreaming bool, cand *backendCandidate, reqModel string, body []byte) {
 	reqRawPath, err := s.store.SaveRawPayload(requestID, "request", body)
 	if err != nil {
-		log.WithCtx(ctx).Infof("save request raw failed: %v", err)
+		log.WithCtx(ctx).Warnw("save request raw failed", "error", err.Error())
 	}
 	if err := s.store.InsertRequest(model.RequestRecord{
 		ID:             requestID,
@@ -444,7 +501,7 @@ func (s *Server) recordRequest(ctx context.Context, requestID string, started ti
 		RequestRawPath: reqRawPath,
 		UserAgent:      r.UserAgent(),
 	}); err != nil {
-		log.WithCtx(ctx).Infof("insert request failed: %v", err)
+		log.WithCtx(ctx).Warnw("insert request failed", "error", err.Error())
 	}
 }
 
