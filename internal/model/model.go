@@ -58,6 +58,8 @@ type RequestFilter struct {
 	ErrorsOnly          bool
 	WithTokens          bool
 	ChatCompletionsOnly bool
+	// SortOrder 为显式排序方向："asc" 时按创建时间正序，空/其他值保持默认倒序。
+	SortOrder string
 }
 
 // ResponseMeta 为从后端响应中解析出的元数据（token、模型、时延）。

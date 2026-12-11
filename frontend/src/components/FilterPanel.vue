@@ -30,6 +30,7 @@
         range-separator="~"
         :start-placeholder="t('filterStartTime')"
         :end-placeholder="t('filterEndTime')"
+        @change="onTimeRangeChange"
       />
       <div class="filter-tools">
         <el-button
@@ -66,7 +67,7 @@
 </template>
 
 <script setup>
-import { ref, computed, reactive, watch, onUnmounted } from 'vue'
+import { ref, computed, reactive, watch, nextTick, onUnmounted } from 'vue'
 import { Filter, RefreshLeft } from '@element-plus/icons-vue'
 import { t } from '../i18n'
 import { todayRange } from '../utils'
@@ -93,8 +94,26 @@ const f = reactive({
 })
 const showAdv = ref(false)
 
+// 用户是否手动调整过时间范围（含图表缩放同步）：仅此时按时间正序展示，
+// 默认（今天）范围保持最新在前。
+const timeTouched = ref(false)
+
+function onTimeRangeChange() {
+  timeTouched.value = true
+}
+
 let debounceTimer = null
+// suppressWatch 仅在 quiet() 的程序化变更期间为 true，nextTick 后无条件复位。
+// 注意不能用“watch 触发一次后消耗”的方式：若程序化赋值恰好未改变值，
+// watcher 不触发，标志会残留，导致用户后续真实操作（如时间范围点确定）被误吞。
 let suppressWatch = false
+
+function quiet(mutate) {
+  if (debounceTimer) clearTimeout(debounceTimer)
+  suppressWatch = true
+  mutate()
+  nextTick(() => { suppressWatch = false })
+}
 
 const tags = computed(() => [
   { key: 'all', label: t('quickAll'), dot: 'dot-all', count: '' },
@@ -105,10 +124,7 @@ const tags = computed(() => [
 ])
 
 watch(f, () => {
-  if (suppressWatch) {
-    suppressWatch = false
-    return
-  }
+  if (suppressWatch) return
   if (debounceTimer) clearTimeout(debounceTimer)
   debounceTimer = setTimeout(apply, 300)
 })
@@ -124,6 +140,8 @@ function collect() {
   if (f.timeRange && f.timeRange.length === 2 && f.timeRange[0] && f.timeRange[1]) {
     filters.time_from = new Date(f.timeRange[0]).toISOString()
     filters.time_to = new Date(f.timeRange[1]).toISOString()
+    // 用户手动筛选时间范围时正序（从最早开始），默认今天范围不传 → 后端倒序
+    if (timeTouched.value) filters.sort_order = 'asc'
   }
   if (f.stream !== '') filters.stream = f.stream
   return filters
@@ -145,22 +163,24 @@ function clearFilters() {
 }
 
 function reset() {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  suppressWatch = true
-  clearFilters()
-  // 与页面初始状态一致：保留默认时间范围（今天），而不是全历史空筛选
-  emit('apply', collect())
-  emit('reset')
+  quiet(() => {
+    timeTouched.value = false
+    clearFilters()
+    // 与页面初始状态一致：保留默认时间范围（今天），而不是全历史空筛选
+    emit('apply', collect())
+    emit('reset')
+  })
 }
 
 function applyQuick(kind) {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  suppressWatch = true
   if (kind === 'all') {
-    clearFilters()
-    // 同 reset：保留默认时间范围（今天）
-    emit('apply', collect())
-    emit('reset')
+    quiet(() => {
+      timeTouched.value = false
+      clearFilters()
+      // 同 reset：保留默认时间范围（今天）
+      emit('apply', collect())
+      emit('reset')
+    })
   } else if (kind === 'ok') {
     f.status = '200'
     f.stream = ''
@@ -188,59 +208,51 @@ function isActive(kind) {
 }
 
 function setModel(model) {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  suppressWatch = true
-  f.model = model
+  quiet(() => { f.model = model })
 }
 
 function setBackend(url) {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  suppressWatch = true
-  f.backend = url
+  quiet(() => { f.backend = url })
 }
 
 function setPath(path) {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  suppressWatch = true
-  f.path = path
+  quiet(() => { f.path = path })
 }
 
 function setClientIP(ip) {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  suppressWatch = true
-  f.client_ip = ip
+  quiet(() => { f.client_ip = ip })
 }
 
 function setUserAgent(ua) {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  suppressWatch = true
-  f.user_agent = ua
+  quiet(() => { f.user_agent = ua })
 }
 
-// 图表缩放选中的时间区间同步到日期选择器（不触发自动 apply）
+// 图表缩放选中的时间区间同步到日期选择器（不触发自动 apply）；同样视为手动筛选，正序展示
 function setTimeRange(fromIso, toIso) {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  suppressWatch = true
-  f.timeRange = [new Date(fromIso), new Date(toIso)]
+  quiet(() => {
+    timeTouched.value = true
+    f.timeRange = [new Date(fromIso), new Date(toIso)]
+  })
 }
 
 // 从已应用的 filters 对象回填面板（刷新恢复用，不触发自动 apply）
 function restore(filters) {
   if (!filters) return
-  if (debounceTimer) clearTimeout(debounceTimer)
-  suppressWatch = true
-  f.path = filters.path || ''
-  f.client_ip = filters.client_ip || ''
-  f.user_agent = filters.user_agent || ''
-  f.model = filters.model || ''
-  f.backend = filters.backend || ''
-  f.status = filters.status || ''
-  f.stream = filters.stream !== undefined ? String(filters.stream) : ''
-  if (filters.time_from && filters.time_to) {
-    const a = new Date(filters.time_from)
-    const b = new Date(filters.time_to)
-    if (!Number.isNaN(a.getTime()) && !Number.isNaN(b.getTime())) f.timeRange = [a, b]
-  }
+  quiet(() => {
+    timeTouched.value = filters.sort_order === 'asc'
+    f.path = filters.path || ''
+    f.client_ip = filters.client_ip || ''
+    f.user_agent = filters.user_agent || ''
+    f.model = filters.model || ''
+    f.backend = filters.backend || ''
+    f.status = filters.status || ''
+    f.stream = filters.stream !== undefined ? String(filters.stream) : ''
+    if (filters.time_from && filters.time_to) {
+      const a = new Date(filters.time_from)
+      const b = new Date(filters.time_to)
+      if (!Number.isNaN(a.getTime()) && !Number.isNaN(b.getTime())) f.timeRange = [a, b]
+    }
+  })
 }
 
 defineExpose({ collect, setModel, setBackend, setPath, setClientIP, setUserAgent, setTimeRange, restore })

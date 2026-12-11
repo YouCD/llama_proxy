@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -167,6 +168,15 @@ func (s *Snapshot) Signature() string {
 	return b.String()
 }
 
+// parseNum 解析 nvidia-smi 数值字段（容忍 "36.19" 这类浮点上报），失败返回 0。
+func parseNum(s string) float64 {
+	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
 // query 执行一次 nvidia-smi 并解析 CSV 为快照。命令失败返回 Available=false 的快照。
 func query(ctx context.Context, run func(context.Context) ([]byte, error)) *Snapshot {
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -189,8 +199,10 @@ func query(ctx context.Context, run func(context.Context) ([]byte, error)) *Snap
 		g.Util, _ = strconv.Atoi(strings.TrimSpace(f[2]))
 		g.MemUsed, _ = strconv.Atoi(strings.TrimSpace(f[3]))
 		g.MemTotal, _ = strconv.Atoi(strings.TrimSpace(f[4]))
-		g.Fan, _ = strconv.Atoi(strings.TrimSpace(f[5]))
-		g.Temp, _ = strconv.Atoi(strings.TrimSpace(f[6]))
+		// 部分驱动/显卡风扇转速与温度上报为浮点（如 "36.19"），Atoi 会解析失败
+		// 静默归 0，故按浮点解析后四舍五入取整；[N/A] 等非法值仍为 0。
+		g.Fan = int(math.Round(parseNum(f[5])))
+		g.Temp = int(math.Round(parseNum(f[6])))
 		g.Power, _ = strconv.ParseFloat(strings.TrimSpace(f[7]), 64)
 		gpus = append(gpus, g)
 	}

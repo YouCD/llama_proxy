@@ -9,13 +9,14 @@ import (
 func TestQueryParse(t *testing.T) {
 	run := func(context.Context) ([]byte, error) {
 		return []byte("0, NVIDIA H100 80GB HBM3, 73, 61440, 81520, 55, 62, 350.50\n" +
-			"1, NVIDIA H100 80GB HBM3, 0, 1024, 81520, [N/A], 35, 71.20\n"), nil
+			"1, NVIDIA H100 80GB HBM3, 0, 1024, 81520, [N/A], 35, 71.20\n" +
+			"2, NVIDIA GeForce RTX 2080 Ti, 81, 19568, 22528, 40.00, 57.47, 213.80\n"), nil
 	}
 	snap := query(context.Background(), run)
 	if !snap.Available {
 		t.Fatalf("expected available snapshot, got error: %s", snap.Error)
 	}
-	if len(snap.Gpus) != 2 {
+	if len(snap.Gpus) != 3 {
 		t.Fatalf("expected 2 gpus, got %d", len(snap.Gpus))
 	}
 	g0 := snap.Gpus[0]
@@ -27,6 +28,11 @@ func TestQueryParse(t *testing.T) {
 	// [N/A] 风扇转速解析为 0
 	if g1.Fan != 0 || g1.Power != 71.2 {
 		t.Errorf("gpu1 parse mismatch: %+v", g1)
+	}
+	// 浮点上报的温度/风扇（如 "57.47"）应四舍五入取整，不能静默归 0
+	g2 := snap.Gpus[2]
+	if g2.Temp != 57 || g2.Fan != 40 || g2.Util != 81 {
+		t.Errorf("gpu2 float parse mismatch: %+v", g2)
 	}
 }
 

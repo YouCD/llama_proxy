@@ -10,7 +10,7 @@
       :row-class-name="rowClassName"
       @row-click="onRowClick"
     >
-      <el-table-column :label="t('colTime')" width="78">
+      <el-table-column :label="t('colTime')" width="78" sortable prop="created_at">
         <template #default="{ row }">
           <span class="lg-time" :title="fmtDateTime(row.created_at)">{{ row._time }}</span>
         </template>
@@ -51,9 +51,14 @@
           </span>
         </template>
       </el-table-column>
-      <el-table-column :label="t('colTtft')" width="70" align="center">
+      <el-table-column :label="t('colTtft')" width="70" align="center" sortable prop="first_byte_ms">
         <template #default="{ row }">
           <span :class="latencyTone(row.first_byte_ms)">{{ fmtDuration(row.first_byte_ms) }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column :label="t('colTotal')" width="70" align="center" class-name="lg-hide-narrow" sortable prop="total_ms">
+        <template #default="{ row }">
+          <span :title="row.total_ms > 0 ? new Date(new Date(row.created_at).getTime() + row.total_ms).toLocaleString() : ''" :class="latencyTone(row.total_ms)">{{ fmtDuration(row.total_ms) }}</span>
         </template>
       </el-table-column>
       <el-table-column :label="t('colStatus')" width="70" align="center">

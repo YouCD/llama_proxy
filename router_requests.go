@@ -105,6 +105,9 @@ func parseRequestFilter(r *http.Request) model.RequestFilter {
 	if stream, ok := httpx.OptionalQueryBool(r, "stream"); ok {
 		f.Streaming = &stream
 	}
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("sort_order")), "asc") {
+		f.SortOrder = "asc"
+	}
 	return f
 }
 

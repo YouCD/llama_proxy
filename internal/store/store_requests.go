@@ -162,7 +162,12 @@ func (st *Store) GetRequests(limit int, offset int, f model.RequestFilter) ([]mo
 
 	query, args = appendRequestFilterSQL(query, args, f, st.isPostgres)
 
-	query += ` ORDER BY created_at DESC LIMIT ? OFFSET ?`
+	// 显式指定正序（如用户按时间范围筛选）时从最早开始看，否则最新在前。
+	order := "DESC"
+	if f.SortOrder == "asc" {
+		order = "ASC"
+	}
+	query += ` ORDER BY created_at ` + order + ` LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
 
 	out := make([]model.RequestRecord, 0, limit)
