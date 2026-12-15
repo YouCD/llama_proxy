@@ -3,6 +3,7 @@ package store
 
 import (
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -44,6 +45,31 @@ func (st *Store) SetCleanupDBRecords(enabled bool) {
 	st.cleanupDBRecords.Store(enabled)
 }
 
+// likeEscapeChar 是 LIKE 通配符转义字符，需与各 LIKE 子句的 ESCAPE '\\' 保持一致。
+const likeEscapeChar = '\\'
+
+// escapeLikeValue 转义用户输入中的 LIKE 元字符（%、_ 与转义符本身），
+// 使其按字面量匹配，避免输入 "%" / "_" 时退化成全表通配。
+func escapeLikeValue(v string) string {
+	if !strings.ContainsAny(v, `%_\`) {
+		return v
+	}
+	var b strings.Builder
+	b.Grow(len(v))
+	for i := range len(v) {
+		if v[i] == '%' || v[i] == '_' || v[i] == likeEscapeChar {
+			b.WriteByte(likeEscapeChar)
+		}
+		b.WriteByte(v[i])
+	}
+	return b.String()
+}
+
+// likePattern 构造两端带通配符的 LIKE 匹配串（内部字面量已转义）。
+func likePattern(v string) string {
+	return "%" + escapeLikeValue(v) + "%"
+}
+
 func filterTimeArg(t time.Time, isPostgres bool) any {
 	if isPostgres {
 		return t.UTC()
@@ -72,12 +98,12 @@ func appendRequestFilterSQL(query string, args []any, f model.RequestFilter, isP
 		args = append(args, http.MethodPost, "/v1/chat/completions")
 	}
 	if f.Path != "" {
-		query += ` AND path LIKE ?`
-		args = append(args, "%"+f.Path+"%")
+		query += ` AND path LIKE ? ESCAPE '\'`
+		args = append(args, likePattern(f.Path))
 	}
 	if f.Model != "" {
-		query += ` AND model LIKE ?`
-		args = append(args, "%"+f.Model+"%")
+		query += ` AND model LIKE ? ESCAPE '\'`
+		args = append(args, likePattern(f.Model))
 	}
 	if f.Method != "" {
 		query += ` AND method = ?`
@@ -88,12 +114,12 @@ func appendRequestFilterSQL(query string, args []any, f model.RequestFilter, isP
 		args = append(args, f.Backend)
 	}
 	if f.ClientIP != "" {
-		query += ` AND client_ip LIKE ?`
-		args = append(args, "%"+f.ClientIP+"%")
+		query += ` AND client_ip LIKE ? ESCAPE '\'`
+		args = append(args, likePattern(f.ClientIP))
 	}
 	if f.UserAgent != "" {
-		query += ` AND user_agent LIKE ?`
-		args = append(args, "%"+f.UserAgent+"%")
+		query += ` AND user_agent LIKE ? ESCAPE '\'`
+		args = append(args, likePattern(f.UserAgent))
 	}
 	if f.StatusCode > 0 {
 		query += ` AND status_code = ?`
@@ -125,9 +151,10 @@ func appendRequestFilterSQL(query string, args []any, f model.RequestFilter, isP
 	}
 	if f.Search != "" {
 		query += ` AND (
-			id LIKE ? OR path LIKE ? OR query LIKE ? OR client_ip LIKE ? OR model LIKE ? OR error_text LIKE ?
+			id LIKE ? ESCAPE '\' OR path LIKE ? ESCAPE '\' OR query LIKE ? ESCAPE '\'
+			OR client_ip LIKE ? ESCAPE '\' OR model LIKE ? ESCAPE '\' OR error_text LIKE ? ESCAPE '\'
 		)`
-		pattern := "%" + f.Search + "%"
+		pattern := likePattern(f.Search)
 		args = append(args, pattern, pattern, pattern, pattern, pattern, pattern)
 	}
 	return query, args

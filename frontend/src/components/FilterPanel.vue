@@ -16,6 +16,15 @@
     </div>
 
     <div class="filter-bar">
+      <el-input
+        :model-value="f.q"
+        :placeholder="t('filterSearch')"
+        clearable
+        class="search-input"
+        @update:model-value="v => (f.q = v)"
+      >
+        <template #prefix><el-icon><Search /></el-icon></template>
+      </el-input>
       <el-select :model-value="f.model" :placeholder="t('filterModel')" filterable clearable @update:model-value="v => (f.model = v)">
         <el-option v-for="m in models" :key="m" :label="m" :value="m" />
       </el-select>
@@ -68,7 +77,7 @@
 
 <script setup>
 import { ref, computed, reactive, watch, nextTick, onUnmounted } from 'vue'
-import { Filter, RefreshLeft } from '@element-plus/icons-vue'
+import { Filter, RefreshLeft, Search } from '@element-plus/icons-vue'
 import { t } from '../i18n'
 import { todayRange } from '../utils'
 
@@ -83,6 +92,7 @@ const props = defineProps({
 const emit = defineEmits(['apply', 'reset'])
 
 const f = reactive({
+  q: '',
   path: '',
   client_ip: '',
   user_agent: '',
@@ -131,6 +141,7 @@ watch(f, () => {
 
 function collect() {
   const filters = {}
+  if (f.q) filters.q = f.q.trim()
   if (f.path) filters.path = f.path.trim()
   if (f.client_ip) filters.client_ip = f.client_ip.trim()
   if (f.user_agent) filters.user_agent = f.user_agent.trim()
@@ -152,6 +163,7 @@ function apply() {
 }
 
 function clearFilters() {
+  f.q = ''
   f.path = ''
   f.client_ip = ''
   f.user_agent = ''
@@ -240,6 +252,7 @@ function restore(filters) {
   if (!filters) return
   quiet(() => {
     timeTouched.value = filters.sort_order === 'asc'
+    f.q = filters.q || ''
     f.path = filters.path || ''
     f.client_ip = filters.client_ip || ''
     f.user_agent = filters.user_agent || ''

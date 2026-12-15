@@ -2664,9 +2664,18 @@ html:not(.dark) .panel {
 
 .filter-bar .time-range {
   --el-date-editor-width: 360px;
-  width: 360px !important;
-  max-width: 360px;
-  flex: 0 0 auto;
+  /* 可收缩：窄屏时让出空间，避免右侧工具按钮被挤到第二行 */
+  flex: 0 1 360px;
+  min-width: 300px;
+  width: 360px;
+}
+
+/* 搜索框：弹性伸缩，宽屏时适度变宽、窄屏时收缩，保证整行（含右侧工具）不换行 */
+.filter-bar .search-input {
+  flex: 1 1 200px;
+  min-width: 160px;
+  max-width: 320px;
+  width: auto;
 }
 
 /* 状态标签 / 语义色 */
@@ -2766,6 +2775,9 @@ html:not(.dark) .panel {
 .filter-bar .el-input__wrapper,
 .filter-bar .el-select__wrapper {
   --el-fill-color-blank: transparent;
+  /* el-input 的背景走 --el-input-bg-color（定义在 .el-input 根节点），
+     只设 fill 变量罩不住，需同时置 transparent 才能与 el-select 一致 */
+  --el-input-bg-color: transparent;
 }
 
 .el-table th.el-table__cell > .cell {

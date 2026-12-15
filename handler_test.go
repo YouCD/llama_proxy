@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,86 @@ func TestParseRequestFilterStatusClasses(t *testing.T) {
 		if f.StatusCode != tc.wantCode || f.StatusClass != tc.wantClass {
 			t.Fatalf("status=%q: code=%d class=%q, want code=%d class=%q",
 				tc.status, f.StatusCode, f.StatusClass, tc.wantCode, tc.wantClass)
+		}
+	}
+}
+
+func TestParseRequestFilterSearch(t *testing.T) {
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/_proxy/requests?q=%20abc%20", nil)
+	f := parseRequestFilter(req)
+	if f.Search != "abc" {
+		t.Fatalf("search=%q, want %q", f.Search, "abc")
+	}
+}
+
+// TestRequestsSearchFilter 验证 q 关键字搜索：普通子串、error_text 命中，
+// 以及 % / _ / \\ 等 LIKE 元字符按字面量匹配（不放大为通配符）。
+func TestRequestsSearchFilter(t *testing.T) {
+	svc, _, cleanup := newTestServer(t, "http://example.invalid")
+	defer cleanup()
+
+	now := time.Now().UTC()
+	seeds := []model.RequestRecord{
+		{ID: "plain-1", CreatedAt: now, Method: http.MethodPost, Path: "/v1/chat/completions", Model: "alpha"},
+		{ID: "with_underscore", CreatedAt: now.Add(time.Second), Method: http.MethodPost, Path: "/v1/chat/completions", Model: "beta", ErrorText: "boom"},
+		{ID: "50%", CreatedAt: now.Add(2 * time.Second), Method: http.MethodPost, Path: "/v1/completions", Model: "gamma"},
+		{ID: "back\\slash", CreatedAt: now.Add(3 * time.Second), Method: http.MethodPost, Path: "/v1/embeddings", Model: "delta"},
+	}
+	for _, rec := range seeds {
+		if err := seedRequest(t, svc, rec); err != nil {
+			t.Fatalf("seed %s: %v", rec.ID, err)
+		}
+	}
+
+	proxy := httptest.NewServer(svc)
+	defer proxy.Close()
+
+	search := func(t *testing.T, q string) []string {
+		t.Helper()
+		resp := getWithContext(t, proxy.Client(), proxy.URL+"/_proxy/requests?q="+url.QueryEscape(q))
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status=%d", resp.StatusCode)
+		}
+		var payload struct {
+			Items []model.RequestRecord `json:"items"`
+			Total int                   `json:"total"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if payload.Total != len(payload.Items) {
+			t.Fatalf("total=%d items=%d", payload.Total, len(payload.Items))
+		}
+		ids := make([]string, 0, len(payload.Items))
+		for _, it := range payload.Items {
+			ids = append(ids, it.ID)
+		}
+		return ids
+	}
+
+	cases := []struct {
+		q    string
+		want []string
+	}{
+		{"plain", []string{"plain-1"}},
+		{"_", []string{"with_underscore"}},
+		{"%", []string{"50%"}},
+		{"\\", []string{"back\\slash"}},
+		{"boom", []string{"with_underscore"}},
+		{"50%", []string{"50%"}},
+		{"nomatch", nil},
+		{"", []string{"back\\slash", "50%", "with_underscore", "plain-1"}}, // 空搜索：按 created_at 降序
+	}
+	for _, tc := range cases {
+		got := search(t, tc.q)
+		if len(got) != len(tc.want) {
+			t.Fatalf("q=%q: got %v, want %v", tc.q, got, tc.want)
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Fatalf("q=%q: got %v, want %v", tc.q, got, tc.want)
+			}
 		}
 	}
 }

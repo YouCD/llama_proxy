@@ -91,6 +91,7 @@ const messages = {
     tbRestoreAll: '点击恢复全部屏蔽',
     // 筛选
 
+    filterSearch: '搜索 ID / 路径 / IP / 模型 / 错误',
     filterPath: '路径',
     filterClient: '客户端 IP',
     filterUserAgent: 'User-Agent',
@@ -400,6 +401,7 @@ const messages = {
     tbHiddenCount: 'Hidden {n}',
     tbRestoreAll: 'Click to restore all hidden models',
 
+    filterSearch: 'Search ID / path / IP / model / error',
     filterPath: 'Path',
     filterClient: 'Client IP',
     filterUserAgent: 'User-Agent',
