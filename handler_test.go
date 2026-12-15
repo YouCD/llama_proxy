@@ -215,3 +215,42 @@ func TestRequestsSearchFilter(t *testing.T) {
 		}
 	}
 }
+
+// TestHandleModelsServedModels 验证 /v1/models 同时列出调度条目 key 与其
+// served_models 别名（如 vLLM base + LoRA 的 adapter 名）。
+func TestHandleModelsServedModels(t *testing.T) {
+	svc := &Server{
+		cfg:      config.Config{},
+		balancer: balancer.New(nil, "rr"),
+		yamlCfg: &config.YAMLConfig{
+			Backends: config.BackendsConfig{List: []config.BackendConfig{{Name: "ext"}}},
+			Scheduling: &config.SchedulingConfig{Models: map[string]config.ProcessConfig{
+				"base-model": {Mode: config.ModeBackground, ServedModels: []string{"base-lora"}},
+			}},
+		},
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
+	svc.handleModels(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d", rec.Code)
+	}
+	var payload struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	ids := map[string]bool{}
+	for _, it := range payload.Data {
+		ids[it.ID] = true
+	}
+	for _, want := range []string{ProxyModelID, "ext", "base-model", "base-lora"} {
+		if !ids[want] {
+			t.Fatalf("missing %q in %v", want, ids)
+		}
+	}
+}

@@ -139,7 +139,7 @@ proxy:
 #    readiness_url: "http://127.0.0.1:8081/v1/models"
 #    api_key: "your-api-key"
 #  # 专用模型（不入池 + 闲置休眠）：no_pool 使其仅被 model="translator" 的直连请求命中，
-#  # 不被 llm_prox 默认流量轮询；sleep_timeout 使其无在途请求且闲置超过阈值后自动停进程
+#  # 不被 llm_proxy 默认流量轮询；sleep_timeout 使其无在途请求且闲置超过阈值后自动停进程
 #  # 释放显存（休眠），下次请求该模型 ID 时按需重新加载唤醒。sleep_timeout 必须配 no_pool
 #  # （池内成员还会被轮询命中，闲置判定失真，配置校验直接报错）。与 resident 正交。
 #  translator:
@@ -152,6 +152,22 @@ proxy:
 #    api_key: "your-api-key"
 #    no_pool: true            # 不入代理池，仅直连命中
 #    sleep_timeout: 30m       # 闲置 30m 且无在途请求后自动休眠（0 禁用）
+#  # 一个进程服务多个模型 ID（vLLM 挂 LoRA）：served_models 声明条目 key 之外的
+#  # 可路由别名，请求任一 ID 都路由到同一进程，请求体 model 字段原样透传（进程按
+#  # ID 解析 base/LoRA）。别名与条目 key / 后端 name 重复时启动校验报错。
+#  # 多个 coding 条目共享同一 base 模型时，base 可同时声明在各条目的 served_models
+#  # 中（coding 互斥运行故允许）；请求 base 优先命中当前运行的 coding 条目。
+#  qwen3-32b:
+#    mode: background
+#    command: >
+#      vllm serve /path/to/qwen3-32b
+#      --lora-modules mylora=/path/to/mylora-adapter
+#      --served-model-name qwen3-32b mylora
+#      --host 0.0.0.0 --port 8000
+#    readiness_url: "http://127.0.0.1:8000/health"
+#    served_models:            # 额外可路由的模型 ID（此处为 LoRA adapter 名）
+#      - mylora
+#    autostart: true
 #  # coding 模型：双卡张量并行独占运行。coding 条目互斥运行（同一时刻只跑一个），
 #  # 可共用同一端口，也可与 background 成员共用端口（coding 运行期间 background
 #  # 组已停止）；但不得与 backends.list 后端同 origin（启动时校验）。

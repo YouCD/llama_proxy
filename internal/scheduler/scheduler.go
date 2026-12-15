@@ -341,6 +341,14 @@ func (s *Scheduler) ModelLeave(modelID string) {
 	s.mu.Unlock()
 }
 
+// CodingModel 返回当前 coding 态下运行的模型条目 key（background 组态为空串）。
+// 供代理层在多个条目共享同一 served 模型 ID 时优先命中正在运行的 coding 条目。
+func (s *Scheduler) CodingModel() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.codingModel
+}
+
 // IsCodingActive 报告当前是否处于开发状态：coding 模式模型进程正在运行
 // （服务中或加载中）。进程已退出时返回 false——死亡的 coding 进程不占用
 // background 模型，也不应让 background 请求在租约窗口内持续被 503 拒绝；

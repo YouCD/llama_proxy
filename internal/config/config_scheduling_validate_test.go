@@ -14,7 +14,7 @@ type schedulingValidationCase struct {
 }
 
 // TestLoadYAMLConfigSchedulingValidation 验证调度启动校验：缺 mode / 非法 mode /
-// 缺 readiness_url 时报错；后端 name 与模型 ID（key）重复或与 llama_proxy
+// 缺 readiness_url 时报错；后端 name 与模型 ID（key）重复或与 llm_proxy
 // 冲突时报错；autostart 配在 coding 条目上时报错；保留 key 用作模型 ID 时报错；
 // gpu 仲裁（resident 独占、启动集内同卡）报错。
 // schedulingValidationCases 是全部校验用例（包级变量：大表字面量放函数内会
@@ -73,10 +73,10 @@ scheduling:
 		content: `
 backends:
   list:
-    - name: "llama_proxy"
+    - name: "llm_proxy"
       url: "http://gpu:8080"
 `,
-		wantErr: []string{"llama_proxy"},
+		wantErr: []string{"llm_proxy"},
 	},
 	{
 		name: "内联 name 重复",
@@ -110,12 +110,12 @@ backends:
 		name: "模型 ID 与代理占位 ID 冲突",
 		content: `
 scheduling:
-  llama_proxy:
+  llm_proxy:
     mode: coding
     command: "llama-server"
     readiness_url: "http://127.0.0.1:8080"
 `,
-		wantErr: []string{"llama_proxy"},
+		wantErr: []string{"llm_proxy"},
 	},
 	{
 		// 两个 background 均未 autostart：合法（全部按需加载，启动时不拉起任何进程）
@@ -367,6 +367,49 @@ scheduling:
 	// 同 gpu 但一方 resident：共存——该组合已被 validateScheduling 的 resident 独占
 	// 规则提前拦截（gpu 独占校验先于端口校验），不会走到端口冲突分支。
 	{
+		name: "served_models 与其他条目 key 重复",
+		content: `
+scheduling:
+  base:
+    mode: background
+    command: "vllm serve base"
+    readiness_url: "http://127.0.0.1:8080"
+    served_models: ["dup"]
+  dup:
+    mode: coding
+    command: "vllm serve other"
+    readiness_url: "http://127.0.0.1:8081"
+`,
+		wantErr: []string{"模型 ID 重复", "dup"},
+	},
+	{
+		name: "served_models 与后端 name 重复",
+		content: `
+backends:
+  list:
+    - name: "dup"
+      url: "http://remote:8080"
+scheduling:
+  base:
+    mode: background
+    command: "vllm serve base"
+    readiness_url: "http://127.0.0.1:8080"
+    served_models: ["dup"]
+`,
+		wantErr: []string{"模型 ID 重复"},
+	},
+	{
+		name: "served_models 自身重复/空值不报错",
+		content: `
+scheduling:
+  base:
+    mode: background
+    command: "vllm serve base"
+    readiness_url: "http://127.0.0.1:8080"
+    served_models: ["lora-a", "lora-a", ""]
+`,
+	},
+	{
 		name: "GPU 与无 GPU 模型共端口冲突报错",
 		content: `
 scheduling:
@@ -402,6 +445,78 @@ func TestLoadYAMLConfigSchedulingValidation(t *testing.T) {
 				if !strings.Contains(err.Error(), want) {
 					t.Fatalf("错误 %q 不包含 %q", err.Error(), want)
 				}
+			}
+		})
+	}
+}
+
+// TestLoadYAMLConfigSchedulingSharedServedValidation 验证共享 served 模型 ID 的
+// 校验规则：多个 coding 条目共享允许（互斥运行）；含 background 条目时拒绝（并行歧义）。
+func TestLoadYAMLConfigSchedulingSharedServedValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		wantErr bool
+	}{
+		{
+			name: "两个 coding 条目共享 base 允许",
+			content: `
+scheduling:
+  a-lora:
+    mode: coding
+    command: "vllm serve base"
+    readiness_url: "http://127.0.0.1:8002"
+    served_models: ["base"]
+  b-lora:
+    mode: coding
+    command: "vllm serve base"
+    readiness_url: "http://127.0.0.1:8002"
+    served_models: ["base"]
+`,
+		},
+		{
+			name: "coding 与 background 共享 base 拒绝",
+			content: `
+scheduling:
+  a-lora:
+    mode: coding
+    command: "vllm serve base"
+    readiness_url: "http://127.0.0.1:8002"
+    served_models: ["base"]
+  bg:
+    mode: background
+    command: "llama-server"
+    readiness_url: "http://127.0.0.1:8080"
+    served_models: ["base"]
+`,
+			wantErr: true,
+		},
+		{
+			name: "两个 background 条目共享 base 拒绝",
+			content: `
+scheduling:
+  a:
+    mode: background
+    command: "llama-server"
+    readiness_url: "http://127.0.0.1:8080"
+    served_models: ["base"]
+  b:
+    mode: background
+    command: "llama-server"
+    readiness_url: "http://127.0.0.1:8081"
+    served_models: ["base"]
+`,
+			wantErr: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := LoadYAMLForTest(t, tc.content)
+			if tc.wantErr && err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("expected ok, got %v", err)
 			}
 		})
 	}

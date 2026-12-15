@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/textproto"
 	"strings"
+
+	"llama_proxy/internal/config"
 )
 
 func (s *Server) effectiveRoutingRules() []routeRule {
@@ -74,9 +76,10 @@ func ruleMatches(r *http.Request, h map[string]string) bool {
 	return true
 }
 
-// ProxyModelID 是代理对外暴露的占位模型 ID：客户端请求该 ID（或省略 model 字段）时
+// ProxyModelID 是代理对外暴露的占位模型 ID（权威定义在 internal/config.ProxyModelID，
+// 此处取别名以保证两处永不漂移）：客户端请求该 ID（或省略 model 字段）时
 // 按策略轮询模型列表（backends.list + 本地 background 节点）；请求具体模型 ID 时
 // 直连部署该模型的后端/本地进程。
-const ProxyModelID = "llm_proxy"
+const ProxyModelID = config.ProxyModelID
 
 // statusError 携带期望的 HTTP 状态码（selectBackend 的默认错误按 400 返回）。

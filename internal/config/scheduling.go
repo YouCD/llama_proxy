@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -75,6 +76,14 @@ type ProcessConfig struct {
 	// 模型身份，避免 alias 与 key 不同导致接管失败、模型被杀后重载。未配置时回退为
 	// 条目 key（alias 与 key 相同的场景无需配置）。
 	Model string `mapstructure:"model"`
+	// ServedModels 是该进程额外对外服务的模型 ID（客户端可直接请求）：一个进程
+	// 服务多个模型 ID 的场景，如 vLLM 挂载 LoRA（--lora-modules name=path，base 与
+	// 各 LoRA 同时在线）、llama-server 多 alias、供应商网关多模型端点等。条目 key
+	// 与 model 字段之外的可路由 ID 在此声明；请求任一 ID 都路由到该进程，请求体
+	// model 字段原样透传（由进程按 ID 解析 base/LoRA）。
+	// 值必须全局唯一：不得与其他条目 key、其他条目的 served_models 或后端 name
+	// 重复（启动时校验）；与自身 key/model 相同的条目在解码时去重丢弃。
+	ServedModels []string `mapstructure:"served_models"`
 	// APIKey 是模型进程自身的 API Key（对应 llama-server 的 --api-key）。
 	// 非空时：就绪探测与代理转发均使用 Authorization: Bearer <key>，客户端 key 与后端 key 隔离。
 	APIKey string `mapstructure:"api_key"`
@@ -130,6 +139,53 @@ func (c *SchedulingConfig) Entry(modelID string) *ProcessConfig {
 		return nil
 	}
 	return &e
+}
+
+// ResolveModels 返回所有可服务该模型 ID 的条目 key（字典序、去重）。命中来源：
+// 条目 key 本身，或条目 served_models 中的别名。coding 条目互斥运行，允许多个
+// coding 条目声明同一 served ID（如共享 base 模型），调用方可据此结合当前运行
+// 状态（如正在运行的 coding 条目）选择目标。
+func (c *SchedulingConfig) ResolveModels(modelID string) []string {
+	if c == nil {
+		return nil
+	}
+	id := strings.TrimSpace(modelID)
+	if id == "" {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	if _, ok := c.Models[id]; ok {
+		seen[id] = true
+		out = append(out, id)
+	}
+	ids := make([]string, 0, len(c.Models))
+	for key := range c.Models {
+		ids = append(ids, key)
+	}
+	sort.Strings(ids)
+	for _, key := range ids {
+		if seen[key] {
+			continue
+		}
+		if slices.Contains(c.Models[key].ServedModels, id) {
+			seen[key] = true
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// ResolveModel 按客户端模型 ID 解析调度条目：优先条目 key，其次 served_models。
+// 命中多个条目时取字典序首个（需结合运行状态选择时改用 ResolveModels）。
+// 未配置时返回 ok=false。
+func (c *SchedulingConfig) ResolveModel(modelID string) (string, *ProcessConfig, bool) {
+	keys := c.ResolveModels(modelID)
+	if len(keys) == 0 {
+		return "", nil, false
+	}
+	key := keys[0]
+	return key, c.Entry(key), true
 }
 
 // BackgroundModels 返回所有 background 模式条目（按模型 ID 字典序排序，保证确定性）。
@@ -264,10 +320,36 @@ func decodeSchedulingModels(vp *viper.Viper, sc *SchedulingConfig) error {
 		}
 		// GPU 声明归一化：trim + 大写（cuda1 与 CUDA1 等价，避免大小写拼写差异绕过仲裁）。
 		pc.GPU = strings.ToUpper(strings.TrimSpace(pc.GPU))
+		pc.ServedModels = normalizeServedModels(pc.ServedModels, key, pc.Model)
 		models[key] = pc
 	}
 	sc.Models = models
 	return nil
+}
+
+// normalizeServedModels 清洗 served_models：trim、去空、去重；与条目 key 或 model
+// 相同的 ID（本就可路由）直接丢弃，避免重复声明。
+func normalizeServedModels(list []string, key, model string) []string {
+	if len(list) == 0 {
+		return nil
+	}
+	seen := map[string]bool{key: true}
+	if model != "" {
+		seen[model] = true
+	}
+	out := make([]string, 0, len(list))
+	for _, sm := range list {
+		sm = strings.TrimSpace(sm)
+		if sm == "" || seen[sm] {
+			continue
+		}
+		seen[sm] = true
+		out = append(out, sm)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // validateScheduling 校验调度配置：

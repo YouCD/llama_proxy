@@ -3,14 +3,17 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"strings"
 )
 
 // ValidateModelIDs 校验客户端模型 ID 的唯一性：后端 name 是客户端模型 ID（唯一），
 // scheduling 条目 key 是本地进程模型 ID，两者互不重复，且不与代理占位 ID llm_proxy
 // 冲突（请求该 ID 走轮询负载均衡）。model 字段是纯上游细节（发给供应商的实际模型
 // ID，转发时自动改写），多个后端可声明同一 model（同供应商不同 API key），不校验唯一。
+// served_models 是同一进程额外可路由的模型 ID（如 vLLM base 与 LoRA），规则见
+// validateServedModels。
 func (c *YAMLConfig) ValidateModelIDs() error {
-	const proxyID = "llama_proxy"
+	const proxyID = ProxyModelID
 	seen := make(map[string]string)
 	locate := func(modelID, where string) error {
 		if modelID == proxyID {
@@ -37,7 +40,69 @@ func (c *YAMLConfig) ValidateModelIDs() error {
 			}
 		}
 	}
+	return c.validateServedModels()
+}
+
+// validateServedModels 校验 served_models 别名（如 vLLM base 与 LoRA）：
+//   - 别名 = 占位 ID → 报错；
+//   - 别名 = 后端 name → 报错（后端始终在线，与 coding 进程歧义）；
+//   - 候选服务端（声明该别名的条目 + 以该 ID 为条目 key 的条目，若存在）多于一个时，
+//     必须全部为 coding（互斥运行，如共享 base 模型的多 LoRA）；含 background 则
+//     并行歧义，报错。仅一个候选时无歧义，任意 mode 均合法（单进程声明自己的别名）。
+func (c *YAMLConfig) validateServedModels() error {
+	if c.Scheduling == nil {
+		return nil
+	}
+	const proxyID = ProxyModelID
+	backendNames := make(map[string]bool)
+	for i := range c.Backends.List {
+		if b := &c.Backends.List[i]; b.Name != "" {
+			backendNames[b.Name] = true
+		}
+	}
+	owners := make(map[string][]string)
+	for id, e := range c.Scheduling.Models {
+		for _, sm := range e.ServedModels {
+			sm = strings.TrimSpace(sm)
+			if sm == "" || sm == id || sm == e.Model {
+				continue
+			}
+			owners[sm] = append(owners[sm], id)
+		}
+	}
+	for sm, ids := range owners {
+		where := "scheduling." + ids[0] + " served_models=" + sm
+		if sm == proxyID {
+			return fmt.Errorf("%s: 模型 ID %q: %w", where, sm, errProxyIDCollision)
+		}
+		if backendNames[sm] {
+			return fmt.Errorf("%w: %q（同时配置在 backends.list name=%s 与 %s）", errModelIDDup, sm, sm, where)
+		}
+		// 候选服务端：声明该别名的条目；若该 ID 同时是某条目 key，也计入。
+		candidates := append([]string(nil), ids...)
+		if _, ok := c.Scheduling.Models[sm]; ok {
+			candidates = append(candidates, sm)
+		}
+		// 仅一个候选：无歧义，任意 mode 均合法（单进程声明自己的别名）。
+		if len(candidates) <= 1 {
+			continue
+		}
+		// 多个候选：必须全部 coding（互斥运行），否则并行歧义。
+		if !allCoding(c.Scheduling, candidates) {
+			return fmt.Errorf("%w: %q（同时配置在 %v，仅 coding 条目可共享同一模型 ID）", errModelIDDup, sm, candidates)
+		}
+	}
 	return nil
+}
+
+// allCoding 报告给定条目是否全部为 coding 模式（互斥运行，可安全共享模型 ID）。
+func allCoding(sc *SchedulingConfig, ids []string) bool {
+	for _, id := range ids {
+		if sc.Models[id].Mode != ModeCoding {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidatePortCollisions 校验本地监听端口不冲突（从 readiness_url 推导 origin）。

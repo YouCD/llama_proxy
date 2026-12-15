@@ -8,12 +8,16 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// ProxyModelID 是代理的占位模型 ID（权威定义；主包 proxy_routing.go 的 ProxyModelID 是它的别名）：
+// 请求该 ID（或省略 model）按权重轮询负载均衡；配置中不得将任何模型 ID 命名为它。
+const ProxyModelID = "llm_proxy"
+
 // 静态错误：动态上下文（规则序号、模型 ID、端口）经 %w 包装附加。
 var (
 	errLegacyRoutingField = errors.New("旧字段 match/user_agent_contains 已移除，请改写为 header（如 User-Agent: \"完整User-Agent值\"）")
 	errRoutingPoolEmpty   = errors.New("pool 不能为空")
 	errRoutingHeaderEmpty = errors.New("header 不能为空（需配置至少一个请求头条件）")
-	errProxyIDCollision   = errors.New("与代理占位 ID llama_proxy 冲突（llama_proxy 保留用于轮询负载均衡）")
+	errProxyIDCollision   = errors.New("与代理占位 ID llm_proxy 冲突（llm_proxy 保留用于轮询负载均衡）")
 	errModelIDDup         = errors.New("模型 ID 重复（具体模型 ID 必须唯一对应一个后端/进程）")
 	errPortConflict       = errors.New("监听端口冲突（同时运行的进程争抢同一监听端口）")
 )

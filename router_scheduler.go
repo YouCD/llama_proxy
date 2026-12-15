@@ -40,9 +40,10 @@ func (s *Server) apiSchedulerSwitch(c *gin.Context) {
 		return
 	}
 	modelID := strings.TrimSpace(req.Model)
-	sc := s.schedulingConfig()
-	entry := sc.Entry(modelID)
-	if sc == nil || entry == nil {
+	// 面板可能传条目 key，也可能传条目 served_models 中的别名（如 vLLM LoRA 名）；
+	// 统一解析到规范条目 key 再执行切换。
+	modelID, entry, ok := s.resolveSchedulingEntry(modelID)
+	if !ok || entry == nil {
 		httpx.WriteJSON(c.Writer, http.StatusBadRequest,
 			map[string]any{"error": fmt.Sprintf("model %q is not configured in scheduling", modelID)})
 		return
@@ -190,6 +191,6 @@ func (s *Server) schedulerStatus() map[string]any {
 
 // handleModels 让路由器自身应答 OpenAI 兼容的 GET /v1/models。
 // 返回占位模型 llm_proxy（轮询模型列表）、所有后端的 name（客户端模型 ID）与本地
-// 调度模型条目 key：请求 llm_proxy 走负载均衡，请求后端 name 直连该后端（model 字段
-// 自动改写为上游模型 ID），请求调度条目 key 直连本地调度进程。
-// 不转发到后端，也不记录。
+// 调度模型条目 key / served_models：请求 llm_proxy 走负载均衡，请求后端 name 直连该后端
+// （model 字段自动改写为上游模型 ID），请求调度条目 key 或 served_models 别名（如
+// vLLM base + LoRA）直连对应本地调度进程。不转发到后端，也不记录。

@@ -78,8 +78,12 @@ func (s *Server) handleModels(w http.ResponseWriter, _ *http.Request) {
 			add(yamlCfg.Backends.List[i].Name)
 		}
 		if sc := yamlCfg.Scheduling; sc != nil {
-			for id := range sc.Models {
+			for id, e := range sc.Models {
 				add(id)
+				// served_models 是同一进程额外可路由的模型 ID（如 vLLM base + LoRA）。
+				for _, sm := range e.ServedModels {
+					add(sm)
+				}
 			}
 		}
 	}

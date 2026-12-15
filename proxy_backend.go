@@ -17,7 +17,7 @@ import (
 var (
 	errRoutingPoolEmpty  = errors.New("routing rule matched but pool has no available backend")
 	errNoBackend         = errors.New("no backend selected: configure backends.list")
-	errUnknownModel      = errors.New("unknown model: use \"llama_proxy\" for load-balanced routing or one of the configured model ids (backend name or model)")
+	errUnknownModel      = errors.New("unknown model: use \"llm_proxy\" for load-balanced routing or one of the configured model ids (backend name or model)")
 	errModelReadyTimeout = errors.New("timed out waiting for model ready")
 	errModelNotReady     = errors.New("model not ready")
 )
@@ -82,15 +82,18 @@ func (s *Server) selectFromRoutingRule(rule *routeRule) (*backendCandidate, func
 // selectSpecificBackend 按具体模型 ID 直连部署该模型的目标：
 //  1. 本地调度进程（scheduling 模型条目，请求该模型 ID 时启动/切换并等待就绪，
 //     coding 模式同时续期开发租约；background 条目在 coding 租约仍活跃时进程被
-//     占用，返回 503）；
+//     占用，返回 503）。条目 key 之外，条目 served_models 声明的 ID（如 vLLM
+//     base + LoRA 的 adapter 名）也命中同一进程，请求体 model 字段原样透传；
 //  2. 代理池内 name 等于该模型 ID 的后端（name 是客户端模型 ID，唯一）：
 //     转发时 model 字段自动改写为该后端声明的上游模型 ID，API key 自动注入；
 //  3. 兼容路径：代理池内 model 字段等于该模型 ID 的后端（旧配置以 model 作为模型 ID）。
 func (s *Server) selectSpecificBackend(ctx context.Context, reqModel string) (*backendCandidate, error) {
 	sc := s.schedulingConfig()
 	if sc != nil && s.scheduler != nil {
-		if entry := sc.Entry(reqModel); entry != nil {
-			return s.selectScheduledModel(ctx, reqModel, entry)
+		if key, entry, ok := s.resolveSchedulingEntry(reqModel); ok {
+			// 调度器内部统一按条目 key 追踪进程（EnsureModel/BaseURLFor/TouchModel），
+			// served_models 只是同一进程的额外别名。
+			return s.selectScheduledModel(ctx, key, entry)
 		}
 	}
 	if s.balancer != nil {
@@ -102,6 +105,32 @@ func (s *Server) selectSpecificBackend(ctx context.Context, reqModel string) (*b
 		}
 	}
 	return nil, fmt.Errorf("%w: %q", errUnknownModel, reqModel)
+}
+
+// resolveSchedulingEntry 按客户端模型 ID 解析本地调度条目。命中多个条目（同一
+// served ID 被多个 coding 条目声明，如共享 base 模型）时，优先当前正在运行的
+// coding 条目；否则取字典序首个（确定性）。未命中返回 ok=false。
+func (s *Server) resolveSchedulingEntry(reqModel string) (string, *config.ProcessConfig, bool) {
+	sc := s.schedulingConfig()
+	if sc == nil {
+		return "", nil, false
+	}
+	keys := sc.ResolveModels(reqModel)
+	if len(keys) == 0 {
+		return "", nil, false
+	}
+	key := keys[0]
+	if len(keys) > 1 && s.scheduler != nil {
+		if cm := s.scheduler.CodingModel(); cm != "" {
+			for _, k := range keys {
+				if k == cm {
+					key = k
+					break
+				}
+			}
+		}
+	}
+	return key, sc.Entry(key), true
 }
 
 // selectScheduledModel 把请求路由到指定模型的本地调度进程：未就绪则触发切换并等待；

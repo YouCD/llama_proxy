@@ -399,3 +399,81 @@ func TestHandleProxySchedulerGoClawBackground(t *testing.T) {
 		t.Fatalf("distribution local=%d remote=%d, want 6/2", lc, rc)
 	}
 }
+
+// TestSelectSpecificBackendServedModelAlias 验证 served_models 别名（如 vLLM base +
+// LoRA 的 adapter 名）解析到规范条目 key：调度器按 key 追踪进程，转发地址与在途
+// 计数都落在该进程上；未配置的模型 ID 仍报 unknown model。
+func TestSelectSpecificBackendServedModelAlias(t *testing.T) {
+	local, _ := newRecordingBackend()
+	defer local.Close()
+
+	cfg := &config.SchedulingConfig{
+		Models: map[string]config.ProcessConfig{
+			"base-model": {
+				Mode:         config.ModeBackground,
+				Command:      "sleep 3600",
+				ReadinessURL: local.URL,
+				ServedModels: []string{"base-lora"},
+				Autostart:    true,
+			},
+		},
+	}
+	svc := newPoolTestServer(t, cfg, nil, "wrr")
+
+	cand, err := svc.selectSpecificBackend(t.Context(), "base-lora")
+	if err != nil {
+		t.Fatalf("select alias: %v", err)
+	}
+	if cand.schedModel != "base-model" {
+		t.Fatalf("schedModel=%q, want base-model", cand.schedModel)
+	}
+	if want := strings.TrimRight(local.URL, "/") + "/v1"; cand.url != want {
+		t.Fatalf("url=%q, want %q", cand.url, want)
+	}
+	if _, err := svc.selectSpecificBackend(t.Context(), "unknown-model"); err == nil {
+		t.Fatal("unknown model should fail")
+	}
+}
+
+// TestSelectSpecificBackendSharedBasePrefersActiveCoding 验证两个 coding 条目共享
+// 同一 base served 模型 ID 时：base 请求优先命中当前正在运行的 coding 条目，
+// 未运行时回退到字典序首个条目（确定性）。
+func TestSelectSpecificBackendSharedBasePrefersActiveCoding(t *testing.T) {
+	local, _ := newRecordingBackend()
+	defer local.Close()
+
+	cfg := &config.SchedulingConfig{
+		Models: map[string]config.ProcessConfig{
+			"qwen4-35b-a3b-dealignai": {
+				Mode: config.ModeCoding, Command: "sleep 3600", ReadinessURL: local.URL,
+				ServedModels: []string{"qwen4-35b-a3b"},
+			},
+			"qwen4-35b-a3b-omp": {
+				Mode: config.ModeCoding, Command: "sleep 3600", ReadinessURL: local.URL,
+				ServedModels: []string{"qwen4-35b-a3b"},
+			},
+		},
+	}
+	svc := newPoolTestServer(t, cfg, nil, "wrr")
+
+	// 冷启动：无 coding 条目运行，base 回退到字典序首个。
+	cand, err := svc.selectSpecificBackend(t.Context(), "qwen4-35b-a3b")
+	if err != nil {
+		t.Fatalf("cold base: %v", err)
+	}
+	if cand.schedModel != "qwen4-35b-a3b-dealignai" {
+		t.Fatalf("cold base schedModel=%q, want dealignai", cand.schedModel)
+	}
+
+	// 切到 omp 后，base 应命中正在运行的 omp 条目。
+	if _, err := svc.selectSpecificBackend(t.Context(), "qwen4-35b-a3b-omp"); err != nil {
+		t.Fatalf("switch omp: %v", err)
+	}
+	cand, err = svc.selectSpecificBackend(t.Context(), "qwen4-35b-a3b")
+	if err != nil {
+		t.Fatalf("warm base: %v", err)
+	}
+	if cand.schedModel != "qwen4-35b-a3b-omp" {
+		t.Fatalf("warm base schedModel=%q, want omp", cand.schedModel)
+	}
+}

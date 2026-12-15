@@ -265,3 +265,69 @@ func TestLoadYAMLConfigGlobalLogDir(t *testing.T) {
 		t.Fatal("log_dir should not appear as a model entry")
 	}
 }
+
+// TestLoadYAMLConfigSchedulingServedModels 验证 served_models 的解码/归一化与解析：
+// 一个进程可额外服务多个模型 ID（vLLM base + LoRA），key 优先命中，别名走 served_models。
+func TestLoadYAMLConfigSchedulingServedModels(t *testing.T) {
+	dir := t.TempDir()
+	path := writeInline(t, dir, `scheduling:
+  qwen3-base:
+    mode: background
+    command: "vllm serve base.gguf --lora-modules qwen-lora=/x"
+    readiness_url: "http://127.0.0.1:8080/v1/models"
+    served_models: [" qwen-lora ", "qwen-lora", ""]
+  other:
+    mode: coding
+    command: "vllm serve other"
+    readiness_url: "http://127.0.0.1:8081"
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	e := cfg.Scheduling.Models["qwen3-base"]
+	if len(e.ServedModels) != 1 || e.ServedModels[0] != "qwen-lora" {
+		t.Fatalf("served_models=%v, want [qwen-lora]（trim + 去重 + 去空）", e.ServedModels)
+	}
+	if key, entry, ok := cfg.Scheduling.ResolveModel("qwen-lora"); !ok || key != "qwen3-base" || entry == nil {
+		t.Fatalf("resolve lora: key=%q entry=%v ok=%v", key, entry, ok)
+	}
+	if key, _, ok := cfg.Scheduling.ResolveModel(" qwen3-base "); !ok || key != "qwen3-base" {
+		t.Fatalf("resolve key: key=%q ok=%v", key, ok)
+	}
+	if _, _, ok := cfg.Scheduling.ResolveModel("nope"); ok {
+		t.Fatal("unknown model should not resolve")
+	}
+}
+
+// TestLoadYAMLConfigSchedulingSharedBaseCoding 验证两个 coding 条目共享同一 base
+// served 模型 ID（vLLM LoRA 场景）：互斥运行故允许，ResolveModels 返回全部候选。
+func TestLoadYAMLConfigSchedulingSharedBaseCoding(t *testing.T) {
+	dir := t.TempDir()
+	path := writeInline(t, dir, `scheduling:
+  qwen4-35b-a3b-dealignai:
+    mode: coding
+    command: "vllm serve base --lora-modules qwen4-35b-a3b-dealignai=/x"
+    readiness_url: "http://127.0.0.1:8002/v1/models"
+    served_models: ["qwen4-35b-a3b"]
+  qwen4-35b-a3b-omp:
+    mode: coding
+    command: "vllm serve base --lora-modules qwen4-35b-a3b-omp=/y"
+    readiness_url: "http://127.0.0.1:8002/v1/models"
+    served_models: ["qwen4-35b-a3b"]
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	keys := cfg.Scheduling.ResolveModels("qwen4-35b-a3b")
+	if len(keys) != 2 || keys[0] != "qwen4-35b-a3b-dealignai" || keys[1] != "qwen4-35b-a3b-omp" {
+		t.Fatalf("ResolveModels=%v, want both coding entries sorted", keys)
+	}
+	if k, _, ok := cfg.Scheduling.ResolveModel("qwen4-35b-a3b"); !ok || k != "qwen4-35b-a3b-dealignai" {
+		t.Fatalf("ResolveModel=%q ok=%v, want first sorted", k, ok)
+	}
+	if k, _, ok := cfg.Scheduling.ResolveModel("qwen4-35b-a3b-omp"); !ok || k != "qwen4-35b-a3b-omp" {
+		t.Fatalf("ResolveModel(omp)=%q ok=%v", k, ok)
+	}
+}
