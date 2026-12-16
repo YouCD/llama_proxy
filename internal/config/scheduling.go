@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -67,7 +68,11 @@ type ProcessConfig struct {
 	Command string `mapstructure:"command"`
 	// Mode 进程模式：coding（按需，空闲租约到期切回默认 background）或
 	// background（常驻，就绪后作为动态节点加入代理池参与负载均衡）。
-	Mode         string `mapstructure:"mode" validate:"omitempty,oneof=coding background"`
+	Mode string `mapstructure:"mode" validate:"omitempty,oneof=coding background"`
+	// ReadinessURL 就绪探测地址：http://host:port/path（TCP）或 unix:///abs/path.sock
+	// （本地 Unix Domain Socket，vLLM --uds / llama-server --host *.sock）。调度器
+	// 据此解析监听端点、探测就绪并反查服务进程；转发基址由 origin（或 socket
+	// 路径）推导，路径后缀（/v1/models、/health 等）不影响转发。
 	ReadinessURL string `mapstructure:"readiness_url"`
 	// Model 是该进程对外实际服务的模型 ID（llama-server 的 --alias / vLLM 的
 	// SERVED_NAME），即后端 /v1/models 返回的 ID。调度条目 key 是代理内部名，可能与
@@ -386,6 +391,11 @@ func validateSchedulingEntry(where string, e ProcessConfig) error {
 	}
 	if e.Command != "" && strings.TrimSpace(e.ReadinessURL) == "" {
 		return fmt.Errorf("%s: %w", where, errMissingReadinessURL)
+	}
+	// unix:// 就绪地址必须是绝对 socket 路径（如 unix:///run/llama.sock）；
+	// 路径非绝对时调度器无法解析监听端点，退化为仅跟踪包装进程。
+	if u, err := url.Parse(strings.TrimSpace(e.ReadinessURL)); err == nil && u.Scheme == "unix" && !strings.HasPrefix(u.Path, "/") {
+		return fmt.Errorf("%s: unix readiness_url 必须是绝对 socket 路径（如 unix:///run/llama.sock），当前为 %q", where, e.ReadinessURL)
 	}
 	if e.Autostart && e.Mode != ModeBackground {
 		return fmt.Errorf("%s: %w", where, errAutostartNotBackground)

@@ -189,9 +189,9 @@ func (s *Scheduler) checkAdoptedServerExit(ctx context.Context, id string) {
 		s.mu.Unlock()
 		return
 	}
-	port := sl.port
-	if port > 0 {
-		if pid, err := resolveServerPID(port); err == nil {
+	port, unixPath := sl.port, sl.unixPath
+	if port > 0 || unixPath != "" {
+		if pid, err := resolveSocketPID(port, unixPath); err == nil {
 			sl.serverPID = pid
 			s.mu.Unlock()
 			return
@@ -209,20 +209,20 @@ func (s *Scheduler) checkAdoptedServerExit(ctx context.Context, id string) {
 	log.WithCtx(ctx).Warnf("[scheduler] %s adopted server exited (fail #%d)", id, failNo)
 }
 
-// adoptDetachedServer 按端口接管包装脚本退出后仍在运行的真实服务（如 setsid
-// 派生的推理服务）：成功则登记 serverPID 并返回 true。
+// adoptDetachedServer 按监听端点（端口/socket 路径）接管包装脚本退出后仍在
+// 运行的真实服务（如 setsid 派生的推理服务）：成功则登记 serverPID 并返回 true。
 func (s *Scheduler) adoptDetachedServer(ctx context.Context, id string) bool {
 	s.mu.Lock()
 	sl := s.procs[id]
-	port := 0
+	port, unixPath := 0, ""
 	if sl != nil && sl.cmd == nil {
-		port = sl.port
+		port, unixPath = sl.port, sl.unixPath
 	}
 	s.mu.Unlock()
-	if port <= 0 {
+	if port <= 0 && unixPath == "" {
 		return false
 	}
-	pid, err := resolveServerPID(port)
+	pid, err := resolveSocketPID(port, unixPath)
 	if err != nil {
 		return false
 	}
@@ -298,8 +298,9 @@ func (s *Scheduler) restartMember(ctx context.Context, id string) {
 	if err != nil && !errors.Is(err, errNoProcessLog) {
 		log.WithCtx(ctx).Warnf("[scheduler] reopen log file %s failed: %v", logPath, err)
 	}
-	// 重启前同样清理端口残留监听者，避免半死服务占用端口导致新进程绑定失败。
-	s.freeOccupiedPort(ctx, readinessPort(e), s.sw.KillTimeout)
+	// 重启前同样清理监听端点残留监听者，避免半死服务占用端口/socket 导致新进程绑定失败。
+	port, unixPath := readinessSocket(e)
+	s.freeOccupiedSocket(ctx, port, unixPath, s.sw.KillTimeout)
 	// 同 launchSlot：不能用 exec.CommandContext（请求触发的重启会绑定请求 ctx，
 	// 请求结束即被 Go exec 以 SIGKILL 杀掉）；进程生命周期由调度器显式管理。
 	cmd := exec.Command("/bin/sh", "-c", e.Command) //nolint:gosec // G204: e.Command 来自本地配置文件，属受信任输入
@@ -319,8 +320,8 @@ func (s *Scheduler) restartMember(ctx context.Context, id string) {
 	}
 	log.WithCtx(ctx).Infof("[scheduler] %s process restarted pid=%d log=%v", id, cmd.Process.Pid, f != nil)
 	s.mu.Lock()
-	if sl.port == 0 {
-		sl.port = readinessPort(e)
+	if sl.port == 0 && sl.unixPath == "" {
+		sl.port, sl.unixPath = port, unixPath
 	}
 	sl.cmd = cmd
 	sl.readyOK = false

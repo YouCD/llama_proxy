@@ -66,6 +66,7 @@ English UI：
 调度细节：
 
 - **模型条目**：`scheduling` 下以模型 ID 为 key（key 即模型 ID，小写生效），每个条目含 `mode`（`coding` 或 `background`）、`command`、`readiness_url`、`api_key`，background 条目另可用 `autostart`/`resident`/`no_pool`/`sleep_timeout`/`gpu`/`weight`/`tags`；所有条目可用 `served_models`（同一进程额外可路由的模型 ID，见下）。coding 与 background 条目均可多个。`lease`/`switch`/`models_file`/`state_file`/`log_dir` 是保留 key，不得用作模型 ID。模型条目也可拆到外部包含文件（`scheduling.models_file`，支持多个文件，变更同样热加载）。模型进程日志默认写到 `scheduling.log_dir/<模型ID>.log`（条目级 `log_dir` 可覆盖），两者都为空则日志丢弃。
+- **Unix socket 就绪地址（可选）**：`readiness_url` 支持 `unix:///abs/path.sock` 形式，模型进程监听本地 Unix Domain Socket——llama-server 用 `--host /path/x.sock`（host 以 `.sock` 结尾即按 AF_UNIX 绑定，端口被忽略），vLLM 用 `--uds /path/x.sock`（设置后 host/port 被忽略）。调度器按 `/proc/net/unix` 解析 socket 持有进程（与 TCP 的端口持有者解析对等，支撑接管/休眠/崩溃恢复全生命周期），就绪探测固定为 socket 上 GET `/v1/models`，代理转发基址即 socket 路径本身。冲突校验把 socket 路径视同端口：同 background 组不同卡共用同一路径报错，同卡非 resident 互斥换入可共用。
 - **`served_models`（可选，一个进程多个模型 ID）**：条目 key 之外的客户端可路由模型 ID 列表，用于一个进程服务多个模型 ID 的场景，典型如 **vLLM 挂载 LoRA**（`--lora-modules name=path`，base 与各 LoRA 同时在线）、llama-server 多 `--alias`、供应商网关多模型端点。请求任一别名都路由到同一进程，请求体 `model` 字段**原样透传**（由进程按 ID 解析 base/LoRA），调度器仍按条目 key 统一追踪进程（在途计数、休眠、就绪状态）。别名与条目 key / 后端 `name` 重复时启动校验报错；`/v1/models` 会一并列出别名。
 - **共享 base 模型（多个 coding 条目指向同一 base）**：vLLM LoRA 场景中，若多个 coding 条目（如 `…-dealignai` / `…-omp`）的进程都加载同一 base 模型 `qwen4-35b-a3b`，可把 base 同时声明为各条目的 `served_models`。coding 条目互斥运行，校验允许这种共享；请求 base ID 时优先命中**当前正在运行的 coding 条目**，未运行时回退到字典序首个条目（确定性）。含 `background` 条目时不允许共享（并行运行会歧义）。
 - **background 模式（启动集 + 按需）**：`autostart: true` 的成员构成**启动集**，代理启动时并行加载（各自独立端口，可各绑一张 GPU）；就绪后以条目 `weight`（缺省 1）作为名为 `local-background` 的动态节点加入代理池参与负载均衡；探测失败或进程意外退出时自动出池，恢复就绪后重新入池。未标 `autostart` 的 background **不随启动加载**，收到其模型 ID 请求时才单独拉起，与运行中的成员并行运行（不打断它们）。
@@ -289,6 +290,8 @@ proxy:
 # 进程调度（可选）：配置后启用模型 ID 驱动的本地进程管理，未配置则保持纯转发模式。
 # 条目 key 即模型 ID（小写生效）：请求体 model 为该值即路由到该进程。
 # 配置了 command 的条目 readiness_url 必填；所有模型 ID 启动时校验全局唯一，且不与 llm_proxy 冲突。
+# readiness_url 支持 unix:///abs/path.sock（服务监听本地 Unix socket：
+# llama-server --host *.sock / vLLM --uds，见上文"Unix socket 就绪地址"）。
 # lease/switch/models_file/state_file/log_dir 为保留 key，不得用作模型 ID。
 scheduling:
   # 全局日志目录：所有模型进程的日志默认写到 <log_dir>/<模型ID>.log，
@@ -310,7 +313,8 @@ scheduling:
       -m /path/to/coding.gguf
       --host 0.0.0.0 --port 8080 -c 8192
       --alias qwen3.8
-    readiness_url: "http://127.0.0.1:8080/v1/models"  # 就绪探测地址（完全按此配置 GET）
+    readiness_url: "http://127.0.0.1:8080/v1/models"  # 就绪探测地址（完全按此配置 GET）；
+                                                      # 也支持 unix:///abs/path.sock（见上文说明）
     api_key: "your-api-key"       # 模型进程自身的 API Key（对应 llama-server --api-key）
     # log_dir: "./other-logs"     # 可选：覆盖全局 log_dir（日志写到 <log_dir>/<模型ID>.log）
   # background 启动集成员：autostart: true，代理启动时并行拉起。

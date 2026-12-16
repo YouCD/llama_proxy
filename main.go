@@ -18,6 +18,7 @@ import (
 	"llama_proxy/internal/db"
 	"llama_proxy/internal/events"
 	"llama_proxy/internal/gpustats"
+	"llama_proxy/internal/httpx"
 	"llama_proxy/internal/model"
 	"llama_proxy/internal/scheduler"
 	"llama_proxy/internal/store"
@@ -149,7 +150,9 @@ func newServer(yamlCfg *config.YAMLConfig, cfg config.Config, st *store.Store, b
 		inflight:       make(map[string]*inflightInfo),
 		// 不设 client.Timeout：代理请求超时经 Server.requestTimeout 包装请求 ctx（可热更新）。
 		// 改共享 client 字段与在途 client.Do 并发竞争，不可热改。
-		client:    &http.Client{Transport: transport},
+		// UnixTransport 层把 unix:// 地址（vLLM --uds / llama-server --host *.sock 的
+		// 就绪与转发地址）路由到本地 Unix socket，其余 scheme 经 Base 照常转发。
+		client:    &http.Client{Transport: &httpx.UnixTransport{Base: transport}},
 		hub:       events.New(),
 		startedAt: time.Now(),
 	}

@@ -123,21 +123,21 @@ func (s *Scheduler) stopAll(ctx context.Context) {
 	}
 }
 
-// stopSlotProcess 终止单个槽位关联的全部进程并确认端口释放：
-//   - 先按端口重新解析真实服务进程（setsid 派生、包装脚本已退出的场景下
-//     槽位缓存可能缺失或过期），与包装命令进程一并作为终止目标；
+// stopSlotProcess 终止单个槽位关联的全部进程并确认监听释放：
+//   - 先按端口/socket 路径重新解析真实服务进程（setsid 派生、包装脚本已退出
+//     的场景下槽位缓存可能缺失或过期），与包装命令进程一并作为终止目标；
 //   - 对每个目标按进程树发送 SIGTERM（会话/进程组 leader 杀整组，否则递归
-//     后代），等待目标全部退出且端口监听释放，直至 deadline；
-//   - 超时后对仍存活的目标发送 SIGKILL 并再做一次端口确认。
+//     后代），等待目标全部退出且监听释放，直至 deadline；
+//   - 超时后对仍存活的目标发送 SIGKILL 并再做一次监听确认。
 //
 // 包装命令进程的僵尸回收由 reap 协程负责，此处不重复 Wait。
 func (s *Scheduler) stopSlotProcess(sl *procSlot, deadline time.Time) {
 	// 调用方（stopAll/Shutdown）均在调用前释放 s.mu，且 reap 协程会并发改写
 	// cmd/serverPID：终止目标必须在锁内快照，kill 等待在锁外进行。
-	// 槽位端口终身不变，无竞态。
+	// 槽位端口/socket 路径终身不变，无竞态。
 	s.mu.Lock()
-	if sl.port > 0 {
-		if pid, err := resolveServerPID(sl.port); err == nil {
+	if sl.port > 0 || sl.unixPath != "" {
+		if pid, err := resolveSocketPID(sl.port, sl.unixPath); err == nil {
 			sl.serverPID = pid
 		}
 	}
@@ -162,7 +162,7 @@ func (s *Scheduler) stopSlotProcess(sl *procSlot, deadline time.Time) {
 		group, _ := procGroupID(pid)
 		_ = killTree(pid, group, syscall.SIGTERM)
 	}
-	for anyAlive(targets) || !portListenerGone(sl.port) {
+	for anyAlive(targets) || !socketListenerGone(sl.port, sl.unixPath) {
 		if time.Now().After(deadline) {
 			for _, pid := range targets {
 				if !pidAlive(pid) {
@@ -192,8 +192,8 @@ func (s *Scheduler) reap(ctx context.Context, id string, cmd *exec.Cmd) {
 		return
 	}
 	sl.cmd = nil
-	if sl.port > 0 {
-		if pid, err := resolveServerPID(sl.port); err == nil {
+	if sl.port > 0 || sl.unixPath != "" {
+		if pid, err := resolveSocketPID(sl.port, sl.unixPath); err == nil {
 			sl.serverPID = pid
 			log.WithCtx(ctx).Infof("[scheduler] %s wrapper exited, adopted detached server pid=%d", id, pid)
 			return
@@ -309,6 +309,8 @@ func (s *Scheduler) slotDead(id string) bool {
 }
 
 func (s *Scheduler) probeReady(ctx context.Context, url, apiKey string) bool {
+	// unix:// 就绪地址推导为 socket 上的探测目标（GET /v1/models）；非 unix 原样。
+	url = unixProbeTarget(url)
 	if s.probe != nil {
 		return s.probe(ctx, url)
 	}

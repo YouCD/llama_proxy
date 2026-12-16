@@ -105,7 +105,8 @@ func allCoding(sc *SchedulingConfig, ids []string) bool {
 	return true
 }
 
-// ValidatePortCollisions 校验本地监听端口不冲突（从 readiness_url 推导 origin）。
+// ValidatePortCollisions 校验本地监听端点不冲突（从 readiness_url 推导 origin；
+// unix:// 地址以 socket 路径为 origin，同一路径的占用关系与同端口等价）。
 // 冲突判定只约束“同时运行”的进程：
 //   - background 组成员并行常驻：成员之间、与 backends.list 之间不得同 origin；
 //   - 同 gpu 的非 resident 模型运行时互斥换入（acquireGPU 保证同卡永不并行）：
@@ -122,7 +123,17 @@ func (c *YAMLConfig) ValidatePortCollisions() error {
 	}
 	originOf := func(raw string) string {
 		u, err := url.Parse(raw)
-		if err != nil || u.Scheme == "" || u.Host == "" {
+		if err != nil || u.Scheme == "" {
+			return ""
+		}
+		// unix:// 地址无 host，以 socket 路径作为 origin（非绝对路径视为不可解析）。
+		if u.Scheme == "unix" {
+			if !strings.HasPrefix(u.Path, "/") {
+				return ""
+			}
+			return "unix://" + u.Path
+		}
+		if u.Host == "" {
 			return ""
 		}
 		return u.Scheme + "://" + u.Host

@@ -9,10 +9,11 @@ package scheduler
 // 用于终止真正的服务进程（杀包装 shell 碰不到 setsid 派生的服务），残留服务会继续
 // 占用端口与显存，导致后续模型切换时新进程绑定端口失败、调度卡死。
 //
-// 本文件以 readiness_url 端口上实际处于 LISTEN 的进程为"真实服务进程"的唯一事实
-// 来源：按端口解析持有者 PID（/proc/net/tcp{,6} → socket inode → /proc/<pid>/fd
+// 本文件以 readiness_url 端点上实际处于 LISTEN 的进程为"真实服务进程"的唯一
+// 事实来源：按端口（TCP）或 socket 路径（Unix，见 unixsocket.go）解析持有者
+// PID（/proc/net/tcp{,6} 或 /proc/net/unix → socket inode → /proc/<pid>/fd
 // 反查）、判断存活、终止其进程树（会话/进程组 leader 杀整组，否则先收集后代再
-// 逐一信号），并在停止后确认端口监听释放。
+// 逐一信号），并在停止后确认监听释放。
 
 import (
 	"errors"
@@ -94,13 +95,22 @@ func listenSocketInode(port int) (uint64, error) {
 }
 
 // resolveServerPID 返回在指定端口上处于 LISTEN 状态的套接字持有进程 PID。
-// 先按端口找到 LISTEN 套接字 inode，再在 /proc/<pid>/fd 下反查 socket:[inode]
-// 的所有者。未找到监听者时返回 error。
+// 先按端口找到 LISTEN 套接字 inode，再反查其所有者。未找到监听者时返回 error。
 func resolveServerPID(port int) (int, error) {
 	inode, err := listenSocketInode(port)
 	if err != nil {
 		return 0, err
 	}
+	pid, err := pidBySocketInode(inode)
+	if err != nil {
+		return 0, fmt.Errorf("%w on port %d", errNoSocketOwner, port)
+	}
+	return pid, nil
+}
+
+// pidBySocketInode 在 /proc/<pid>/fd 下反查 socket:[inode] 的所有者进程 PID。
+// TCP 与 Unix socket 共用（两类套接字的 inode 都出现在 fd 链接中）。
+func pidBySocketInode(inode uint64) (int, error) {
 	target := fmt.Sprintf("socket:[%d]", inode)
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -128,7 +138,7 @@ func resolveServerPID(port int) (int, error) {
 			}
 		}
 	}
-	return 0, fmt.Errorf("%w on port %d", errNoSocketOwner, port)
+	return 0, errNoSocketOwner
 }
 
 // pidAlive 报告指定 PID 是否存活（signal 0 探活，不发送实际信号）。

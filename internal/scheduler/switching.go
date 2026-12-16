@@ -187,9 +187,14 @@ func (s *Scheduler) logSwitchOutcome(ctx context.Context, switchCtx context.Cont
 	}
 }
 
-// freeOccupiedPort 在启动新服务前清理端口上的残留监听进程（TERM 整树，超时
-// KILL），并确认监听释放。端口为 0（无法解析）或已空闲时直接返回。
-func (s *Scheduler) freeOccupiedPort(ctx context.Context, port int, timeout time.Duration) {
+// freeOccupiedSocket 在启动新服务前清理监听端点（TCP 端口或 Unix socket）上的
+// 残留监听进程（TERM 整树，超时 KILL），并确认监听释放。端点无法解析
+// （port=0 且 unixPath 为空）或已空闲时直接返回。
+func (s *Scheduler) freeOccupiedSocket(ctx context.Context, port int, unixPath string, timeout time.Duration) {
+	if unixPath != "" {
+		s.freeOccupiedUnixSocket(ctx, unixPath, timeout)
+		return
+	}
 	if port <= 0 || portListenerGone(port) {
 		return
 	}
@@ -220,6 +225,46 @@ func (s *Scheduler) freeOccupiedPort(ctx context.Context, port int, timeout time
 	}
 }
 
+// freeOccupiedUnixSocket 清理 Unix socket 上的残留监听进程并移除陈旧 socket 文件。
+// 与 TCP 端口随进程退出立即释放不同，进程退出后 socket 文件仍残留在磁盘上；
+// 部分服务端绑定前不会主动 unlink，残留文件可能导致新服务绑定失败，因此确认
+// 监听释放后顺带尽力删除。
+func (s *Scheduler) freeOccupiedUnixSocket(ctx context.Context, path string, timeout time.Duration) {
+	if unixSocketGone(path) {
+		_ = os.Remove(path) // 无监听者的残留 socket 文件
+		return
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		pid, err := resolveServerPIDUnix(path)
+		if err != nil {
+			_ = os.Remove(path)
+			return
+		}
+		if pid == os.Getpid() {
+			// 属主是本进程（如测试内嵌监听）：杀掉自己会让测试/代理直接死掉，只告警。
+			log.WithCtx(ctx).Warnf("[scheduler] unix socket %s is held by this process (pid %d), skipping cleanup", path, pid)
+			return
+		}
+		log.WithCtx(ctx).Warnf("[scheduler] unix socket %s held by leftover pid %d, killing process tree before startup", path, pid)
+		group, _ := procGroupID(pid)
+		_ = killTree(pid, group, syscall.SIGTERM)
+		for pidAlive(pid) && !unixSocketGone(path) && time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if pidAlive(pid) {
+			_ = killTree(pid, group, syscall.SIGKILL)
+		}
+		if unixSocketGone(path) {
+			_ = os.Remove(path) // 监听者退出后残留的 socket 文件
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+	}
+}
+
 // describeTarget 生成在途切换登记的目标描述（coding 为模型 ID，background 组为 "group"）。
 func describeTarget(mode string, ids []string) string {
 	if mode == config.ModeCoding {
@@ -243,7 +288,7 @@ func (s *Scheduler) launchSlot(ctx context.Context, id string) *procSlot {
 		s.mu.Unlock()
 		return slot
 	}
-	slot.port = readinessPort(e)
+	slot.port, slot.unixPath = readinessSocket(e)
 	logPath := processLogPath(entryLogDir(s.cfg.LogDir, e.LogDir), id)
 	f, err := openProcessLog(logPath)
 	if err != nil && !errors.Is(err, errNoProcessLog) {
@@ -260,11 +305,15 @@ func (s *Scheduler) launchSlot(ctx context.Context, id string) *procSlot {
 		if s.tryAdopt(ctx, id, e) {
 			return slot
 		}
-		// 启动前确认端口无残留监听者（如上一次代理进程遗留的 setsid 服务），
-		// 否则新服务绑定端口会失败、启动超时卡死切换。
-		s.freeOccupiedPort(ctx, slot.port, s.sw.KillTimeout)
+		// 启动前确认监听端点无残留监听者（TCP 端口或 Unix socket，如上一次代理
+		// 进程遗留的 setsid 服务），否则新服务绑定会失败、启动超时卡死切换。
+		// （见 freeOccupiedSocket）
+		s.freeOccupiedSocket(ctx, slot.port, slot.unixPath, s.sw.KillTimeout)
 		// 加载起点：面板据此展示“加载中 Ns”实时计时与加载完成后的总耗时。
+		// loadStartedAt 由 s.mu 保护（与 Snapshot 的读取并发）。
+		s.mu.Lock()
 		slot.loadStartedAt = time.Now()
+		s.mu.Unlock()
 		// 注意：这里必须用 exec.Command 而非 exec.CommandContext——若绑定请求 ctx，
 		// 请求结束 ctx 取消时 Go 的 exec 会通过 pidfd_send_signal 向子进程发 SIGKILL
 		// （无日志、kill(2) 追踪不可见），导致模型进程"请求一完成就被杀"。
@@ -277,7 +326,9 @@ func (s *Scheduler) launchSlot(ctx context.Context, id string) *procSlot {
 		if err := cmd.Start(); err != nil {
 			log.WithCtx(ctx).Warnf("[scheduler] start %s command failed: %v", id, err)
 		} else {
-			slot.cmd = cmd
+			s.mu.Lock()
+			slot.cmd = cmd // cmd 由 s.mu 保护（与 Snapshot/stopSlotProcess 的读取并发）
+			s.mu.Unlock()
 			log.WithCtx(ctx).Infof("[scheduler] %s process started pid=%d log=%v", id, cmd.Process.Pid, f != nil)
 			go s.reap(ctx, id, cmd)
 		}
@@ -293,7 +344,7 @@ func (s *Scheduler) launchSlot(ctx context.Context, id string) *procSlot {
 //   - 严格接管清单（s.adoption 非空，仅重启后初始加载期间）：只接管上次退出时
 //     登记的保留进程本身（PID 校验，见 adoptKeptProcess）；保留进程仍在加载时
 //     按加载态接管（探活循环完成就绪）；端口上的其他服务（coding 实例、手动
-//     拉起的同名服务等）一律视为残留，放弃接管，由 freeOccupiedPort 清理后重新加载。
+//     拉起的同名服务等）一律视为残留，放弃接管，由 freeOccupiedSocket 清理后重新加载。
 //     这杜绝了 coding 态退出时把存活的 coding 实例误当 background 副本接管的
 //     事故（同端口同模型 ID，仅凭身份无法区分，必须按 PID 区分）。
 //   - 常规接管（无状态文件的全新启动）：按服务模型 ID 校验身份后接管。
@@ -308,7 +359,7 @@ func (s *Scheduler) tryAdopt(ctx context.Context, id string, e *config.ProcessCo
 		rec, ok := adoption[id]
 		if !ok {
 			// 该成员上次退出时未运行：端口上若有服务必是外来者，不接管，
-			// 交由 freeOccupiedPort 清理后正常拉起。
+			// 交由 freeOccupiedSocket 清理后正常拉起。
 			log.WithCtx(ctx).Infof("[scheduler] %s: not running at last shutdown, service on its port is a stranger, not adopting", id)
 			return false
 		}
@@ -335,7 +386,9 @@ func (s *Scheduler) tryAdopt(ctx context.Context, id string, e *config.ProcessCo
 }
 
 // fetchReadiness GET readiness_url 并返回响应体（上限 1MB），失败返回 false。
+// unix:// 就绪地址推导为 socket 上的探测目标（GET /v1/models）。
 func (s *Scheduler) fetchReadiness(ctx context.Context, url, apiKey string) ([]byte, bool) {
+	url = unixProbeTarget(url)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, false
@@ -460,10 +513,15 @@ func (s *Scheduler) markSlotReady(id string) {
 	if t := s.lastActiveAt[id]; t.IsZero() {
 		s.lastActiveAt[id] = time.Now()
 	}
-	if sl.port > 0 {
-		if pid, err := resolveServerPID(sl.port); err == nil {
+	if sl.port > 0 || sl.unixPath != "" {
+		// 监听者已启动：socket 文件此时必然存在，归一化槽位登记的路径
+		// （launchSlot 登记时服务未启动、可能带着请求路径后缀）。
+		if sl.unixPath != "" {
+			sl.unixPath = splitSocketFile(sl.unixPath)
+		}
+		if pid, err := resolveSocketPID(sl.port, sl.unixPath); err == nil {
 			sl.serverPID = pid
-			// 就绪后端口持有者是唯一存活凭据，接管时登记的包装进程 PID 不再需要。
+			// 就绪后监听端点持有者是唯一存活凭据，接管时登记的包装进程 PID 不再需要。
 			sl.watchPID = 0
 		}
 	}

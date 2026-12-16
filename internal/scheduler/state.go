@@ -79,10 +79,10 @@ func (s *Scheduler) saveState() {
 		rec := persistedSlot{Ready: sl.readyOK, Sleeping: sl.sleeping}
 		if sl.serverPID > 0 {
 			rec.ServerPID = sl.serverPID
-		} else if sl.port > 0 {
+		} else if sl.port > 0 || sl.unixPath != "" {
 			// 槽位未登记服务 PID（如 setsid 派生、包装脚本已退出的场景）：
-			// 退出前按端口重新解析，保证接管校验有凭据。
-			if pid, err := resolveServerPID(sl.port); err == nil {
+			// 退出前按端口/socket 重新解析，保证接管校验有凭据。
+			if pid, err := resolveSocketPID(sl.port, sl.unixPath); err == nil {
 				rec.ServerPID = pid
 			}
 		}
@@ -181,7 +181,8 @@ func (s *Scheduler) restoreState(ctx context.Context, st *persistedState) bool {
 		}
 		s.mu.Lock()
 		if _, exists := s.procs[id]; !exists {
-			s.procs[id] = &procSlot{readyCh: make(chan struct{}), port: readinessPort(e), sleeping: true}
+			p, up := readinessSocket(e)
+			s.procs[id] = &procSlot{readyCh: make(chan struct{}), port: p, unixPath: up, sleeping: true}
 			s.expected[id] = true
 		}
 		s.mu.Unlock()
@@ -206,7 +207,8 @@ func (s *Scheduler) restoreState(ctx context.Context, st *persistedState) bool {
 	defer s.switchMu.Unlock()
 	// 创建 coding 槽位并接管保留进程；失败（进程已死/身份不符）回退 background 组。
 	s.mu.Lock()
-	s.procs[id] = &procSlot{readyCh: make(chan struct{}), port: readinessPort(e)}
+	p, up := readinessSocket(e)
+	s.procs[id] = &procSlot{readyCh: make(chan struct{}), port: p, unixPath: up}
 	s.expected[id] = true
 	s.mu.Unlock()
 	if !s.adoptKeptProcess(ctx, id, st.Slots[id]) {
@@ -228,7 +230,8 @@ func (s *Scheduler) restoreState(ctx context.Context, st *persistedState) bool {
 			continue
 		}
 		s.mu.Lock()
-		s.procs[mid] = &procSlot{readyCh: make(chan struct{}), port: readinessPort(me)}
+		p, up := readinessSocket(me)
+		s.procs[mid] = &procSlot{readyCh: make(chan struct{}), port: p, unixPath: up}
 		s.expected[mid] = true
 		s.mu.Unlock()
 		if !s.adoptKeptProcess(ctx, mid, mrec) {
@@ -260,18 +263,18 @@ func (s *Scheduler) adoptKeptProcess(ctx context.Context, id string, rec persist
 	if e == nil {
 		return false
 	}
-	port := readinessPort(e)
+	port, unixPath := readinessSocket(e)
 	holder := 0
-	if port > 0 {
-		if pid, err := resolveServerPID(port); err == nil {
+	if port > 0 || unixPath != "" {
+		if pid, err := resolveSocketPID(port, unixPath); err == nil {
 			holder = pid
 		}
 	}
-	// 退出时有端口持有者：接管要求它仍是同一进程（PID 复用/异常换人时拒绝）。
-	// 端口暂空但保留进程仍存活 = 仍在加载（端口未起），同样接管。
+	// 退出时有监听持有者：接管要求它仍是同一进程（PID 复用/异常换人时拒绝）。
+	// 端点暂空但保留进程仍存活 = 仍在加载（监听未起），同样接管。
 	if rec.ServerPID > 0 {
 		if holder != rec.ServerPID && (holder != 0 || !pidAlive(rec.ServerPID)) {
-			log.WithCtx(ctx).Infof("[scheduler] %s: kept server pid %d no longer holds port %d (holder %d), not adopting", id, rec.ServerPID, port, holder)
+			log.WithCtx(ctx).Infof("[scheduler] %s: kept server pid %d no longer holds %s (holder %d), not adopting", id, rec.ServerPID, describeSocketEndpoint(port, unixPath), holder)
 			return false
 		}
 		if body, ok := s.fetchReadinessCtx(ctx, e); ok && servedModelMatches(body, wantModel(e, id)) {

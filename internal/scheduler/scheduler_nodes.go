@@ -86,12 +86,26 @@ func (s *Scheduler) LocalNodes() []LocalNode {
 	return out
 }
 
-// apiBaseFromReadiness 从就绪探测地址推导 llama-server API 基址（scheme://host:port/v1）。
-// readiness_url 可能带任意路径（如 /health、/v1/models），仅取其 origin 部分并拼上 /v1，
-// 避免路径后缀污染转发地址。解析失败时返回空串。
+// apiBaseFromReadiness 从就绪探测地址推导服务 API 基址。
+// TCP 地址取 readiness_url 的 origin 并拼上 /v1（readiness_url 可能带任意路径，
+// 如 /health、/v1/models，仅取 origin 避免路径后缀污染转发地址）；unix:// 地址
+// 本身就是 socket 位置（请求路径由转发层按客户端请求拼接），原样返回。
+// 解析失败时返回空串。
 func apiBaseFromReadiness(readinessURL string) string {
 	u, err := url.Parse(strings.TrimRight(readinessURL, "/"))
-	if err != nil || u.Scheme == "" || u.Host == "" {
+	if err != nil || u.Scheme == "" {
+		return ""
+	}
+	if u.Scheme == "unix" {
+		if !strings.HasPrefix(u.Path, "/") {
+			return ""
+		}
+		// 切分出 socket 路径（节点入池/直连均以就绪为前提，此刻 socket 文件
+		// 必然存在，切分必然准确）：转发目标即 socket 路径本身，请求路径由
+		// 转发层按客户端请求拼接，UnixTransport 在拨号时再次切分。
+		return "unix://" + unixSocketPath(readinessURL)
+	}
+	if u.Host == "" {
 		return ""
 	}
 	return u.Scheme + "://" + u.Host + "/v1"

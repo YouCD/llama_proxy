@@ -26,9 +26,10 @@ import (
 // 且本进程不是其父进程（无法 Wait/探活），以 PID 存活作为运行凭据，就绪后清除。
 type procSlot struct {
 	cmd           *exec.Cmd
-	port          int // readiness_url 解析出的监听端口（0 表示无法解析）
-	serverPID     int // 真实服务进程 PID（端口持有者）；0 表示未知/已退出
-	watchPID      int // 重启接管的包装进程 PID（加载态存活凭据）；就绪后清除
+	port          int    // readiness_url 解析出的监听端口（0 表示无法解析；与 unixPath 互斥）
+	unixPath      string // readiness_url 解析出的 Unix socket 路径（非空表示监听在 Unix socket 上）
+	serverPID     int    // 真实服务进程 PID（端口/ socket 持有者）；0 表示未知/已退出
+	watchPID      int    // 重启接管的包装进程 PID（加载态存活凭据）；就绪后清除
 	logFile       *os.File
 	readyOK       bool
 	readyCh       chan struct{}

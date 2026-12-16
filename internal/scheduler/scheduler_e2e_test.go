@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"llama_proxy/internal/config"
+	"llama_proxy/internal/httpx"
 )
 
 // e2eGetServer 返回 llama-server 路径（找不到则跳过）。
@@ -189,4 +190,98 @@ func TestE2ESleepWakeRealServer(t *testing.T) {
 		t.Fatal("唤醒后仍标记为休眠")
 	}
 	t.Logf("已唤醒：重新加载并就绪，端口 %d 重新服务", port)
+}
+
+// TestE2EUnixSocketRealServer 用真实 llama-server 验证 --host *.sock 的完整
+// 生命周期：加载 → socket 就绪探测 → 服务身份校验 → 停止后监听释放。
+// 与 TestE2ESleepWakeRealServer 同样受 SCHEDULER_E2E_SERVER 环境变量门控。
+func TestE2EUnixSocketRealServer(t *testing.T) {
+	serverBin := e2eGetServer(t)
+	model := e2eGetModel(t)
+	sockPath := filepath.Join(t.TempDir(), "m.sock")
+	// llama.cpp 的共享库与二进制同目录，启动时带 LD_LIBRARY_PATH（同既有 E2E）。
+	// llama-server：--host 以 .sock 结尾按 AF_UNIX 绑定（端口被忽略，仍须为合法值）。
+	command := fmt.Sprintf("LD_LIBRARY_PATH=%s %s -m %s --host %s --port 8080 -c 512 --no-webui -ngl 0",
+		filepath.Dir(serverBin), serverBin, model, sockPath)
+
+	cfg := &config.SchedulingConfig{
+		Models: map[string]config.ProcessConfig{
+			"e2e-unix": {
+				Mode:         config.ModeCoding,
+				Command:      command,
+				ReadinessURL: "unix://" + sockPath + "/v1/models",
+			},
+		},
+	}
+	client := &http.Client{Transport: &httpx.UnixTransport{}}
+	s := New(cfg, time.Hour, config.SwitchConfig{
+		DrainTimeout: 500 * time.Millisecond, KillTimeout: 5 * time.Second, StartupTimeout: 120 * time.Second,
+	}, client)
+	s.SetKeepOnShutdown(false)
+
+	ctx := context.Background()
+	if err := s.Start(ctx); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readyCh, err := s.EnsureModel(ctx, "e2e-unix")
+	if err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	select {
+	case <-readyCh:
+	case <-time.After(150 * time.Second):
+		t.Fatal("unix-socket model did not become ready")
+	}
+
+	// socket 上的 /v1/models 真实可服务（经 UnixTransport 客户端）。
+	verifyUnixModelsServed(t, "unix://"+sockPath)
+
+	// 槽位登记的监听端点为 socket 路径，serverPID 已解析。
+	s.mu.Lock()
+	sl := s.procs["e2e-unix"]
+	gotUnix, gotPID := "", 0
+	if sl != nil {
+		gotUnix, gotPID = sl.unixPath, sl.serverPID
+	}
+	s.mu.Unlock()
+	if gotUnix != sockPath {
+		t.Fatalf("slot.unixPath = %q, want %q", gotUnix, sockPath)
+	}
+	if gotPID == 0 {
+		t.Fatal("slot.serverPID not resolved")
+	}
+
+	s.Shutdown()
+	deadline := time.Now().Add(10 * time.Second)
+	for !unixSocketGone(sockPath) && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !unixSocketGone(sockPath) {
+		t.Fatal("unix socket still listening after shutdown")
+	}
+}
+
+// verifyUnixModelsServed 经 UnixTransport 客户端 GET unix:// 就绪地址并校验
+// 响应为 OpenAI 兼容 /v1/models 格式。
+func verifyUnixModelsServed(t *testing.T, url string) {
+	t.Helper()
+	client := &http.Client{Transport: &httpx.UnixTransport{}}
+	resp, err := client.Get(url)
+	if err != nil {
+		t.Fatalf("GET %s via unix: %v", url, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s status %d", url, resp.StatusCode)
+	}
+	var body struct {
+		Data   []any `json:"data"`
+		Models []any `json:"models"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode %s: %v", url, err)
+	}
+	if len(body.Data) == 0 && len(body.Models) == 0 {
+		t.Fatalf("GET %s returned no models", url)
+	}
 }

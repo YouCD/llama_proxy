@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -371,15 +372,24 @@ func (c *YAMLConfig) HasWeightedBackends() bool {
 	return len(c.Backends.List) > 0
 }
 
-// ValidateBackendURL 校验后端 URL 格式。
+// ValidateBackendURL 校验后端 URL 格式：http/https 外部后端，或 unix:// 本地
+// Unix socket 后端（vLLM --uds / llama-server --host *.sock）。
 var (
 	errBackendURLEmpty  = errors.New("backend URL is empty")
-	errBackendURLScheme = errors.New("backend URL must start with http:// or https://")
+	errBackendURLScheme = errors.New("backend URL must start with http://, https:// or unix://")
 )
 
 func ValidateBackendURL(raw string) error {
-	if strings.TrimSpace(raw) == "" {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
 		return errBackendURLEmpty
+	}
+	if strings.HasPrefix(raw, "unix://") {
+		u, err := url.Parse(raw)
+		if err != nil || !strings.HasPrefix(u.Path, "/") || u.Path == "/" {
+			return errors.New("unix backend URL must carry an absolute socket path (e.g. unix:///run/llama.sock)")
+		}
+		return nil
 	}
 	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
 		return errBackendURLScheme
