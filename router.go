@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/youcd/toolkit/log"
 
 	"llama_proxy/internal/httpx"
 )
@@ -20,7 +21,7 @@ import (
 func (s *Server) newRouter() *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
-	r.Use(gin.Recovery())
+	r.Use(gin.Recovery(), accessLog())
 	// 旧实现按原始路径精确匹配（不做尾斜杠 301），保持一致。
 	r.RedirectTrailingSlash = false
 
@@ -67,6 +68,31 @@ func (s *Server) newRouter() *gin.Engine {
 	})
 
 	return r
+}
+
+// accessLog 监控 API 访问日志中间件：对每个 /_proxy/* 请求打印 method、path、
+// query、状态码与耗时，供排查前端调用了哪些接口。
+// 代理转发路径（非 /_proxy）由 handleProxy 自行打印请求日志，不重复打印；
+// 静态资源 /_proxy/assets/* 流量大、SSE /_proxy/events 为长连接，均不打印。
+func accessLog() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		p := c.Request.URL.Path
+		if !strings.HasPrefix(p, "/_proxy") ||
+			strings.HasPrefix(p, "/_proxy/assets/") ||
+			p == "/_proxy/events" {
+			c.Next()
+			return
+		}
+		start := time.Now()
+		c.Next()
+		log.WithCtx(c.Request.Context()).Infow("monitor api",
+			"method", c.Request.Method,
+			"path", p,
+			"query", c.Request.URL.RawQuery,
+			"status", c.Writer.Status(),
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
+	}
 }
 
 // getRouter 惰性构建并缓存 gin 路由引擎。

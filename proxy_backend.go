@@ -184,6 +184,25 @@ func (s *Server) schedulingConfig() *config.SchedulingConfig {
 	return yamlCfg.Scheduling
 }
 
+// unixRecordURL 是 unix socket 后端在数据库与面板中记录的提供商地址：
+// unix socket 没有 host:port，requests.backend_url 记 unix://路径 对外部工具
+// 不直观、也与 TCP 后端的 http 形式不一致；而模型维度已由 model 列区分、
+// socket 路径只是物理细节（见调度配置），故统一记为 http://127.0.0.1。
+const unixRecordURL = "http://127.0.0.1"
+
+// recordURLFor 返回数据库/面板应记录的提供商地址：unix 后端记为
+// unixRecordURL，其余 scheme 原样返回。
+func recordURLFor(backendURL string) string {
+	if strings.HasPrefix(backendURL, "unix://") {
+		return unixRecordURL
+	}
+	return backendURL
+}
+
+// recordURL 返回该候选应记录到数据库/面板的提供商地址（unix 后端记为
+// http://127.0.0.1）；实际转发目标仍用 url（UnixTransport 靠 unix:// 拨号）。
+func (c *backendCandidate) recordURL() string { return recordURLFor(c.url) }
+
 // backendCandidate 是单个转发目标（后端地址及其配置；动态指定后端时 cfg 为 nil）。
 type backendCandidate struct {
 	url string

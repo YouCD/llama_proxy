@@ -311,7 +311,9 @@ export function cacheTone(pct) {
 }
 
 export function shortenBackendUrl(url) {
-  return String(url || '').replace(/^https?:\/\//, '').replace(/\/+$/, '')
+  // 展示用短地址：剥离 scheme 前缀（http/https/unix）与尾部斜杠。
+  // unix 后端（unix:///path/x.sock）只留 socket 路径，避免面板被长前缀刷屏。
+  return String(url || '').replace(/^(https?|unix):\/\//, '').replace(/\/+$/, '')
 }
 
 export function buildStructuredResponse(raw, rec) {
